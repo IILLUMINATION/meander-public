@@ -448,7 +448,9 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              trf('Не удалось закрепить шаблон в квесте: {p0}', {'p0': friendlyError(e)}),
+              trf('Не удалось закрепить шаблон в квесте: {p0}', {
+                'p0': friendlyError(e),
+              }),
             ),
             backgroundColor: Colors.red,
           ),
@@ -490,7 +492,11 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(trf('Шаблон вставлен как связанный: {p0}', {'p0': masterInQuest.name})),
+          content: Text(
+            trf('Шаблон вставлен как связанный: {p0}', {
+              'p0': masterInQuest.name,
+            }),
+          ),
           backgroundColor: Colors.cyan,
         ),
       );
@@ -511,7 +517,10 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
             style: TextStyle(color: cs.onSurface),
           ),
           content: Text(
-            trf('Этот шаблон ссылается на плагины: {p0}. Если они не установлены в текущем квесте, контент может работать некорректно. Продолжить вставку?', {'p0': pluginIds.join(", ")}),
+            trf(
+              'Этот шаблон ссылается на плагины: {p0}. Если они не установлены в текущем квесте, контент может работать некорректно. Продолжить вставку?',
+              {'p0': pluginIds.join(", ")},
+            ),
             style: TextStyle(color: cs.onSurfaceVariant),
           ),
           actions: [
@@ -570,7 +579,10 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
     if (!mounted) return;
     final report = installed.assetsReport;
     final msg = report.copied > 0
-        ? trf('Шаблон вставлен (ресурсов: {p0}, пропущено: {p1})', {'p0': report.copied, 'p1': report.skippedExisting})
+        ? trf('Шаблон вставлен (ресурсов: {p0}, пропущено: {p1})', {
+            'p0': report.copied,
+            'p1': report.skippedExisting,
+          })
         : tr('Шаблон вставлен');
     ScaffoldMessenger.of(
       context,
@@ -626,8 +638,13 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
               ),
               subtitle: Text(
                 isBroken
-                    ? tr('Содержимое больше не подгружается из мастера. Можно отвязать (станет пустым snapshot) или удалить.')
-                    : trf('Изменения мастера автоматически отражаются здесь. Версия v{p0}.', {'p0': master.contentVersion}),
+                    ? tr(
+                        'Содержимое больше не подгружается из мастера. Можно отвязать (станет пустым snapshot) или удалить.',
+                      )
+                    : trf(
+                        'Изменения мастера автоматически отражаются здесь. Версия v{p0}.',
+                        {'p0': master.contentVersion},
+                      ),
                 style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
               ),
             ),
@@ -639,7 +656,9 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
                 style: TextStyle(color: cs.onSurface),
               ),
               subtitle: Text(
-                tr('После отвязки изменения мастера на этот элемент не повлияют.'),
+                tr(
+                  'После отвязки изменения мастера на этот элемент не повлияют.',
+                ),
                 style: TextStyle(color: cs.onSurfaceVariant, fontSize: 11),
               ),
               onTap: () {
@@ -678,7 +697,9 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
     if (resolver == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(tr('Резолвер шаблонов ещё не загружен, попробуйте позже')),
+          content: Text(
+            tr('Резолвер шаблонов ещё не загружен, попробуйте позже'),
+          ),
           backgroundColor: Colors.orange,
         ),
       );
@@ -960,8 +981,14 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
                       ),
                       subtitle: Text(
                         localSpacing == null
-                            ? trf('Используется значение по умолчанию ({p0})', {'p0': isRow ? tr('4 px по горизонтали') : tr('8 px снизу')})
-                            : trf('Своё значение: {p0} px', {'p0': localSpacing!.round()}),
+                            ? trf('Используется значение по умолчанию ({p0})', {
+                                'p0': isRow
+                                    ? tr('4 px по горизонтали')
+                                    : tr('8 px снизу'),
+                              })
+                            : trf('Своё значение: {p0} px', {
+                                'p0': localSpacing!.round(),
+                              }),
                         style: TextStyle(
                           color: cs.onSurfaceVariant,
                           fontSize: 12,
@@ -1010,9 +1037,8 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
                           : IconButton(
                               tooltip: tr('Снять формулу'),
                               icon: const Icon(Icons.clear),
-                              onPressed: () => setModalState(
-                                () => localSpacingExpr = '',
-                              ),
+                              onPressed: () =>
+                                  setModalState(() => localSpacingExpr = ''),
                             ),
                       onTap: () async {
                         final edited = await Navigator.push<String>(
@@ -1372,6 +1398,12 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
                 onRename: (item.type == 'row' || item.type == 'column')
                     ? () => _itemHelper.renameItem(index)
                     : null,
+                onLayoutScopeChanged: item.isTemplateInstance
+                    ? null
+                    : (scope) => _itemHelper.updateItem(
+                        index,
+                        _itemHelper.getItem(index).copyWith(layoutScope: scope),
+                      ),
                 onTriggerSettings: () => _itemHelper.showTriggerOptions(
                   index,
                   includeTargetNodeId:

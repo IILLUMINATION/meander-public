@@ -58,6 +58,30 @@ const List<String> kStackBackgroundFitValues = [
 ];
 const String kStackBackgroundFitDefault = 'cover';
 
+/// Ориентация, для которой автор сверстал блок. `any` — показывать всегда;
+/// `portrait`/`landscape` — только в соответствующей ориентации. Работает,
+/// когда квест разрешает обе ориентации: так один и тот же узел может иметь
+/// отдельную вёрстку для телефона и для широкого экрана.
+const String kLayoutScopeAny = 'any';
+const String kLayoutScopePortrait = 'portrait';
+const String kLayoutScopeLandscape = 'landscape';
+const List<String> kLayoutScopeValues = [
+  kLayoutScopeAny,
+  kLayoutScopePortrait,
+  kLayoutScopeLandscape,
+];
+
+String normalizeLayoutScope(Object? raw) {
+  final value = (raw as String?)?.trim().toLowerCase();
+  return kLayoutScopeValues.contains(value) ? value! : kLayoutScopeAny;
+}
+
+/// Виден ли блок в текущей ориентации (`portrait` | `landscape`).
+bool layoutScopeVisibleIn(String scope, String orientation) {
+  final normalized = normalizeLayoutScope(scope);
+  return normalized == kLayoutScopeAny || normalized == orientation;
+}
+
 /// Значение `stackBackgroundFit` из JSON: известный режим, иначе дефолт — как
 /// [normalizeStackPin], чтобы написанное руками «мозаика» не дало пустой фон.
 String normalizeStackBackgroundFit(Object? raw) {
@@ -548,6 +572,11 @@ class ContentItem {
   final String rowTextAlignment;
   final bool isHidden;
 
+  /// Для какой ориентации сверстан корневой блок: `any`, `portrait`,
+  /// `landscape`. Плеер фильтрует корневые элементы и закреплённые стеки по
+  /// этому полю; вложенные дети наследуют ориентацию родителя.
+  final String layoutScope;
+
   /// Слой защищён от правки в редакторе канваса: не берётся тапом, рамкой и
   /// Ctrl+A. Для плеера смысла не имеет — как и [isHidden], поле редакторское.
   final bool locked;
@@ -799,6 +828,7 @@ class ContentItem {
     this.crossAxisAlignment = 'center',
     this.rowTextAlignment = 'center',
     this.isHidden = false,
+    this.layoutScope = kLayoutScopeAny,
     this.locked = false,
     this.showTimer = false,
     this.textFit = 'auto',
@@ -1307,6 +1337,7 @@ class ContentItem {
     String? crossAxisAlignment,
     String? rowTextAlignment,
     bool? isHidden,
+    String? layoutScope,
     bool? locked,
     bool? showTimer,
     String? textFit,
@@ -1431,6 +1462,7 @@ class ContentItem {
       crossAxisAlignment: crossAxisAlignment ?? this.crossAxisAlignment,
       rowTextAlignment: rowTextAlignment ?? this.rowTextAlignment,
       isHidden: isHidden ?? this.isHidden,
+      layoutScope: layoutScope ?? this.layoutScope,
       locked: locked ?? this.locked,
       showTimer: showTimer ?? this.showTimer,
       textFit: textFit ?? this.textFit,
@@ -1630,6 +1662,7 @@ class ContentItem {
       crossAxisAlignment: json['crossAxisAlignment'] as String? ?? 'center',
       rowTextAlignment: json['rowTextAlignment'] as String? ?? 'center',
       isHidden: json['isHidden'] as bool? ?? false,
+      layoutScope: normalizeLayoutScope(json['layoutScope']),
       locked: json['locked'] as bool? ?? false,
       showTimer: showTimer,
       textFit: json['textFit'] as String? ?? 'auto',
@@ -1746,6 +1779,7 @@ class ContentItem {
     'crossAxisAlignment': crossAxisAlignment,
     'rowTextAlignment': rowTextAlignment,
     'isHidden': isHidden,
+    if (layoutScope != kLayoutScopeAny) 'layoutScope': layoutScope,
     'locked': locked,
     // Пишем только включённый флаг: false = ключа нет.
     if (showTimer) 'showTimer': true,

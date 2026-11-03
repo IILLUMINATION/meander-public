@@ -88,6 +88,7 @@ class EditorDocumentLauncher {
           questId: id.questId,
           startNodeId: descriptor.routeKey,
           isTesting: true,
+          showPreviewControls: true,
         );
       case EditorDocumentKind.gameLoad:
         final slotId = descriptor.routeKey;

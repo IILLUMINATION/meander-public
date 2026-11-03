@@ -78,6 +78,7 @@ class ItemEditorHelper {
     rotation: original.rotation,
     scale: original.scale,
     isHidden: original.isHidden,
+    layoutScope: original.layoutScope,
     locked: original.locked,
     groupName: original.groupName,
     layerName: original.layerName,

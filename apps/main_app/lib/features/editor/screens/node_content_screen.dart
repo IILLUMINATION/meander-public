@@ -2397,6 +2397,14 @@ class _NodeContentScreenState extends ConsumerState<NodeContentScreen> {
                                         item.type == 'column')
                                     ? () => _itemHelper.renameItem(index)
                                     : null,
+                                onLayoutScopeChanged: item.isTemplateInstance
+                                    ? null
+                                    : (scope) => _itemHelper.updateItem(
+                                        index,
+                                        _itemHelper
+                                            .getItem(index)
+                                            .copyWith(layoutScope: scope),
+                                      ),
                                 onJumpToTarget: _jumpToNode,
                                 // row/column — без пункта «Переход к ноде»:
                                 // контейнеры не должны быть кликабельны как

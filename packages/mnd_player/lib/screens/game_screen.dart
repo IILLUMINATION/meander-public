@@ -69,6 +69,10 @@ class GameScreen extends ConsumerStatefulWidget {
   final bool isOnboarding;
   final SaveSlot? saveSlot;
   final bool isTesting;
+
+  /// Показывать в тестовом запуске выбор размера экрана (телефон, планшет,
+  /// десктоп, свой). В обычной игре и standalone-плеере выключено.
+  final bool showPreviewControls;
   final VoidCallback? onEditNode;
   final VoidCallback? onFinish;
 
@@ -89,6 +93,7 @@ class GameScreen extends ConsumerStatefulWidget {
     this.isOnboarding = false,
     this.saveSlot,
     this.isTesting = false,
+    this.showPreviewControls = false,
     this.onEditNode,
     this.onFinish,
     this.onExit,
@@ -108,6 +113,10 @@ class _GameScreenState extends ConsumerState<GameScreen> {
   final TextEditingController _varsSearchController = TextEditingController();
   String _varsSearchQuery = '';
   _VarsSort _varsSort = _VarsSort.alpha;
+
+  /// Размер виртуального экрана в предпросмотре. `null` — реальный размер
+  /// окна, как в обычной игре.
+  Size? _previewSize;
 
   /// Lifecycle-хук: пауза/резюм музыки при сворачивании/разворачивании
   /// приложения (если квест не включил `musicInBackground`).
@@ -1063,6 +1072,14 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     // Чтение без подписки: пересборку обеспечивает listenManual в initState.
     final screenState = ref.read(gameScreenProvider(_key));
     _currentPresentationId = screenState.presentationId;
+    final quest = ref.watch(questProvider(widget.questId)).value;
+    final actualOrientation =
+        MediaQuery.orientationOf(context) == Orientation.portrait
+        ? kQuestOrientationPortrait
+        : kQuestOrientationLandscape;
+    final questOrientation = normalizeQuestOrientation(
+      quest?.screenOrientation,
+    );
 
     // После live-перезагрузки той же ноды айтемы ре-ривилятся заново —
     // восстанавливаем сохранённый скролл, как только список появился.
@@ -1118,7 +1135,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       }
     });
 
-    return GameSessionScope(
+    final game = GameSessionScope(
       sessionKey: _key,
       child: PopScope(
         canPop: false,
@@ -1138,17 +1155,40 @@ class _GameScreenState extends ConsumerState<GameScreen> {
               backgroundColor: Colors.transparent,
               extendBodyBehindAppBar: true,
               appBar: _buildAppBar(context, screenState),
-              body: _buildBody(screenState),
+              body: _buildBody(
+                screenState,
+                questOrientation: questOrientation,
+                actualOrientation: actualOrientation,
+              ),
             ),
           ),
         ),
       ),
+    );
+
+    if (!widget.showPreviewControls || _previewSize == null) return game;
+    return _PreviewHost(
+      size: _previewSize!,
+      onPick: _showPreviewPicker,
+      onReset: () => setState(() => _previewSize = null),
+      child: game,
     );
   }
 
   // --- ИСПРАВЛЕННАЯ ЛОГИКА АУДИО ---
   Future<void> _updateBackgrounds(SavedNode node) async {
     // Background updates are handled in GameScreenNotifier.
+  }
+
+  Future<void> _showPreviewPicker() async {
+    final selected = await showModalBottomSheet<Size>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => _PreviewSizeSheet(selected: _previewSize),
+    );
+    if (selected == null || !mounted) return;
+    setState(() => _previewSize = selected);
   }
 
   AppBar _buildAppBar(BuildContext context, GameScreenState screenState) {
@@ -1215,6 +1255,21 @@ class _GameScreenState extends ConsumerState<GameScreen> {
           ),
         ),
         const SizedBox(width: 8),
+        if (widget.showPreviewControls)
+          IconButton(
+            icon: Icon(
+              _previewSize == null
+                  ? Icons.devices_other_rounded
+                  : Icons.devices_rounded,
+              color: _previewSize == null ? Colors.white : Colors.amber,
+            ),
+            onPressed: _showPreviewPicker,
+            tooltip: 'Предпросмотр экрана',
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.black.withOpacity(0.3),
+            ),
+          ),
+        if (widget.showPreviewControls) const SizedBox(width: 8),
         IconButton(
           icon: const Icon(Icons.save_alt_rounded),
           onPressed: _showSaveDialog,
@@ -1290,7 +1345,26 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     );
   }
 
-  Widget _buildBody(GameScreenState screenState) {
+  /// Ширина читаемой колонки зависит от ориентации: в альбомной автору
+  /// нужен широкий холст, в портретной — узкая колонка, как на телефоне.
+  double _contentWidthFor(String questOrientation, String actualOrientation) {
+    if (questOrientation == kQuestOrientationPortrait) return 520;
+    if (questOrientation == kQuestOrientationLandscape) return 1080;
+    return actualOrientation == kQuestOrientationLandscape ? 1080 : 720;
+  }
+
+  /// Малый экран — тот, где поворот устройства реально помогает. На окне
+  /// 1280×720 короткая сторона тоже < 600? нет: 720. Порог по короткой
+  /// стороне не путает телефон с альбомным окном.
+  bool _isCompactViewport(BuildContext context) {
+    return MediaQuery.sizeOf(context).shortestSide < 600;
+  }
+
+  Widget _buildBody(
+    GameScreenState screenState, {
+    required String questOrientation,
+    required String actualOrientation,
+  }) {
     // Только тело игры подписано на конкретные переменные, которые ему
     // действительно нужны. Остальной экран не реагирует на каждый тик скрипта.
     return Consumer(
@@ -1312,6 +1386,8 @@ class _GameScreenState extends ConsumerState<GameScreen> {
           // null — скрипт размытие не трогал: тогда решает поле ноды.
           parseBackgroundBlur(blurValue),
           (contentVolume as num?)?.toDouble(),
+          questOrientation: questOrientation,
+          actualOrientation: actualOrientation,
         );
       },
     );
@@ -1321,8 +1397,10 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     GameScreenState screenState,
     Quest? quest,
     double? scriptBlur,
-    double? contentVolume,
-  ) {
+    double? contentVolume, {
+    required String questOrientation,
+    required String actualOrientation,
+  }) {
     // Стиль перехода: переопределение конкретной ноды (вход в неё) имеет
     // приоритет над глобальным стилем квеста.
     final requestedTransitionMode = resolveNodeTransitionMode(
@@ -1351,6 +1429,24 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       quest?.dimBackground ?? true,
     );
 
+    // На телефоне неверная ориентация — это не «узкая колонка», а просьба
+    // повернуть устройство. На широком окне ту же вертикальную вёрстку
+    // показываем колонкой: там поворачивать нечего.
+    final wrongOrientation =
+        questOrientation != kQuestOrientationBoth &&
+        questOrientation != actualOrientation;
+    if (wrongOrientation && _isCompactViewport(context)) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          background,
+          _OrientationGate(requiredOrientation: questOrientation),
+        ],
+      );
+    }
+
+    final contentCap = _contentWidthFor(questOrientation, actualOrientation);
+
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -1371,7 +1467,23 @@ class _GameScreenState extends ConsumerState<GameScreen> {
                 return const _NodeLoadingView();
               }
 
-              final itemsToDisplay = screenState.revealedItems;
+              // Ориентация: блоки `portrait`/`landscape` видны только на
+              // своём экране, `any` — всегда. Так автор может держать две
+              // вёрстки в одной ноде и не дублировать сценарий.
+              final itemsToDisplay = screenState.revealedItems
+                  .where(
+                    (item) => layoutScopeVisibleIn(
+                      item.layoutScope,
+                      actualOrientation,
+                    ),
+                  )
+                  .toList();
+              if (itemsToDisplay.isEmpty) {
+                return _OrientationEmptyState(
+                  questOrientation: questOrientation,
+                  actualOrientation: actualOrientation,
+                );
+              }
               // Шаг из виджета помечаем его сценой: уходящая нода живёт в
               // дереве всё время cross-fade, и её таймеры не должны двигать
               // очередь уже следующей ноды (см. `revealNextItem`).
@@ -1435,7 +1547,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
                 child: Align(
                   alignment: Alignment.topCenter,
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 720),
+                    constraints: BoxConstraints(maxWidth: contentCap),
                     child: listView,
                   ),
                 ),
@@ -1463,6 +1575,8 @@ class _GameScreenState extends ConsumerState<GameScreen> {
           contentVolume,
           scriptEngineMode,
           screenState.fontFamily,
+          actualOrientation: actualOrientation,
+          contentCap: contentCap,
         ),
         // ---- UI плагинов (L3B): слоты hud/overlay/drawer + тосты ----
         ..._buildPluginLayers(),
@@ -1490,8 +1604,10 @@ class _GameScreenState extends ConsumerState<GameScreen> {
     GameScreenState screenState,
     double? contentVolume,
     String scriptEngineMode,
-    String? fontFamily,
-  ) {
+    String? fontFamily, {
+    required String actualOrientation,
+    required double contentCap,
+  }) {
     if (screenState.pinnedStacks.isEmpty) return const [];
     final notifier = ref.read(gameScreenProvider(_key).notifier);
     final overrides = ref.watch(
@@ -1516,8 +1632,9 @@ class _GameScreenState extends ConsumerState<GameScreen> {
 
     final visible = [
       for (final item in screenState.pinnedStacks)
-        if (!screenState.dismissedStacks.contains(item.id) ||
-            (overrides is Map && overrides[item.id] == 'visible'))
+        if (layoutScopeVisibleIn(item.layoutScope, actualOrientation) &&
+            (!screenState.dismissedStacks.contains(item.id) ||
+                (overrides is Map && overrides[item.id] == 'visible')))
           item,
     ];
     if (visible.isEmpty) return const [];
@@ -1533,7 +1650,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
               // одно, а получал другое.
               final vw = constraints.maxWidth;
               final vh = constraints.maxHeight;
-              const columnCap = 720.0;
+              final columnCap = contentCap;
               final columnWidth = vw < columnCap ? vw : columnCap;
               final viewport = Size(columnWidth, vh);
               final dx = (vw - columnWidth) / 2;
@@ -1925,6 +2042,382 @@ class _MoreMenu extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(child: Text(label)),
         ],
+      ),
+    );
+  }
+}
+
+class _PreviewPreset {
+  final String label;
+  final Size size;
+
+  const _PreviewPreset(this.label, this.size);
+}
+
+const List<_PreviewPreset> _previewPresets = [
+  _PreviewPreset('Телефон', Size(390, 844)),
+  _PreviewPreset('Телефон, альбом', Size(844, 390)),
+  _PreviewPreset('Планшет', Size(820, 1180)),
+  _PreviewPreset('Планшет, альбом', Size(1180, 820)),
+  _PreviewPreset('Ноутбук', Size(1440, 900)),
+];
+
+/// Выбор виртуального экрана для тестового запуска.
+class _PreviewSizeSheet extends StatefulWidget {
+  final Size? selected;
+
+  const _PreviewSizeSheet({this.selected});
+
+  @override
+  State<_PreviewSizeSheet> createState() => _PreviewSizeSheetState();
+}
+
+class _PreviewSizeSheetState extends State<_PreviewSizeSheet> {
+  late final TextEditingController _width;
+  late final TextEditingController _height;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final size = widget.selected ?? const Size(390, 844);
+    _width = TextEditingController(text: size.width.round().toString());
+    _height = TextEditingController(text: size.height.round().toString());
+  }
+
+  @override
+  void dispose() {
+    _width.dispose();
+    _height.dispose();
+    super.dispose();
+  }
+
+  void _applyCustom() {
+    final width = double.tryParse(_width.text.trim());
+    final height = double.tryParse(_height.text.trim());
+    if (width == null ||
+        height == null ||
+        width < 200 ||
+        height < 200 ||
+        width > 4000 ||
+        height > 4000) {
+      setState(() => _error = 'Ширина и высота — от 200 до 4000 px');
+      return;
+    }
+    Navigator.pop(context, Size(width, height));
+  }
+
+  bool _isSelected(Size size) {
+    final selected = widget.selected;
+    return selected != null &&
+        selected.width == size.width &&
+        selected.height == size.height;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Предпросмотр экрана',
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Квест отрисуется в выбранном размере, без изменения окна',
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5),
+            ),
+            const SizedBox(height: 12),
+            for (final preset in _previewPresets)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  preset.size.width > preset.size.height
+                      ? Icons.stay_current_landscape_rounded
+                      : Icons.stay_current_portrait_rounded,
+                  size: 20,
+                  color: _isSelected(preset.size)
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
+                title: Text(preset.label),
+                subtitle: Text(
+                  '${preset.size.width.round()} × ${preset.size.height.round()}',
+                ),
+                trailing: _isSelected(preset.size)
+                    ? Icon(Icons.check_rounded, color: scheme.primary)
+                    : null,
+                onTap: () => Navigator.pop(context, preset.size),
+              ),
+            const Divider(height: 28),
+            Text(
+              'Свой размер',
+              style: TextStyle(
+                color: scheme.onSurface,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _width,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Ширина, px',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _height,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Высота, px',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: TextStyle(color: scheme.error, fontSize: 12),
+              ),
+            ],
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _applyCustom,
+                child: const Text('Применить размер'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Рамка вокруг игры в тестовом запуске. Масштабирует виртуальный экран,
+/// чтобы он целиком влез в окно, и не даёт ему растянуться.
+class _PreviewHost extends StatelessWidget {
+  final Size size;
+  final VoidCallback onPick;
+  final VoidCallback onReset;
+  final Widget child;
+
+  const _PreviewHost({
+    required this.size,
+    required this.onPick,
+    required this.onReset,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ColoredBox(
+      color: scheme.surfaceContainerLowest,
+      child: Column(
+        children: [
+          Container(
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: scheme.outlineVariant.withValues(alpha: 0.6),
+                ),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.devices_rounded,
+                  size: 18,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${size.width.round()} × ${size.height.round()}',
+                  style: TextStyle(
+                    color: scheme.onSurface,
+                    fontSize: 12.5,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const Spacer(),
+                TextButton(onPressed: onPick, child: const Text('Размер')),
+                TextButton(onPressed: onReset, child: const Text('Сбросить')),
+              ],
+            ),
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final scale = (constraints.maxWidth / size.width)
+                    .clamp(0.1, 1.0)
+                    .toDouble();
+                final scaleH = (constraints.maxHeight / size.height)
+                    .clamp(0.1, 1.0)
+                    .toDouble();
+                final fit = scale < scaleH ? scale : scaleH;
+                return Center(
+                  child: FittedBox(
+                    fit: BoxFit.contain,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: scheme.outlineVariant,
+                          width: 1 / fit,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.18),
+                            blurRadius: 24 / fit,
+                            offset: Offset(0, 8 / fit),
+                          ),
+                        ],
+                      ),
+                      child: SizedBox(
+                        width: size.width,
+                        height: size.height,
+                        child: ClipRect(
+                          child: MediaQuery(
+                            data: MediaQuery.of(context).copyWith(
+                              size: size,
+                              devicePixelRatio: 1,
+                              padding: EdgeInsets.zero,
+                              viewPadding: EdgeInsets.zero,
+                              viewInsets: EdgeInsets.zero,
+                            ),
+                            child: child,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Просьба повернуть устройство вместо сломанной раскладки.
+class _OrientationGate extends StatelessWidget {
+  final String requiredOrientation;
+
+  const _OrientationGate({required this.requiredOrientation});
+
+  @override
+  Widget build(BuildContext context) {
+    final landscape = requiredOrientation == kQuestOrientationLandscape;
+    return SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                landscape
+                    ? Icons.screen_rotation_alt_rounded
+                    : Icons.stay_current_portrait_rounded,
+                size: 44,
+                color: Colors.white70,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                landscape ? 'Поверните устройство' : 'Поверните телефон',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                landscape
+                    ? 'Этот квест свёрстан для горизонтального экрана'
+                    : 'Этот квест свёрстан для вертикального экрана',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// В этой ориентации у автора нет блоков: не рисуем пустой чёрный экран
+/// без объяснения.
+class _OrientationEmptyState extends StatelessWidget {
+  final String questOrientation;
+  final String actualOrientation;
+
+  const _OrientationEmptyState({
+    required this.questOrientation,
+    required this.actualOrientation,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final landscape = actualOrientation == kQuestOrientationLandscape;
+    return SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                landscape
+                    ? Icons.stay_current_landscape_rounded
+                    : Icons.stay_current_portrait_rounded,
+                size: 36,
+                color: Colors.white54,
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Для этой ориентации контент не добавлен',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70, fontSize: 14),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Автор может сверстать отдельные блоки для портрета и альбома',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white38, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

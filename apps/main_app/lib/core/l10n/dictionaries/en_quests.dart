@@ -175,4 +175,21 @@ final Map<String, String> enQuests = {
   'Эти поля можно изменить позже': 'These fields can be changed later',
   'Этот формат будет поддерживаться в будущей версии': 'This format will be supported in a future version',
   'Язык квеста': 'Quest language',
+  'Экран квеста': 'Quest screen',
+  'Под какую ориентацию свёрстан интерфейс':
+      'Which orientation the interface is built for',
+  'Любая ориентация': 'Any orientation',
+  'Можно сверстать отдельные блоки для портрета и альбома: у блока есть настройка «Отображение»':
+      'You can build separate blocks for portrait and landscape: each block has a Display setting',
+  'Только вертикально': 'Portrait only',
+  'Телефон держат в портретной ориентации': 'The phone is held upright',
+  'Только горизонтально': 'Landscape only',
+  'Широкий экран: планшет, ноутбук или телефон боком':
+      'Wide screen: tablet, laptop or phone turned sideways',
+  'Отображение': 'Display',
+  'Только портрет': 'Portrait only',
+  'Только альбом': 'Landscape only',
+  'Где показывать блок': 'Where to show the block',
+  'Работает, когда в настройках квеста выбрана любая ориентация':
+      'Works when the quest is set to any orientation',
 };

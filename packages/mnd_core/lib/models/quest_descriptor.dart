@@ -44,6 +44,25 @@ ButtonStyleConfig? _findButtonPresetByName(
   return null;
 }
 
+/// Ориентация, под которую сверстан квест. `both` — автор допускает обе и
+/// может размечать корневые блоки контента через `layoutScope`.
+const String kQuestOrientationPortrait = 'portrait';
+const String kQuestOrientationLandscape = 'landscape';
+const String kQuestOrientationBoth = 'both';
+const List<String> kQuestOrientationValues = [
+  kQuestOrientationPortrait,
+  kQuestOrientationLandscape,
+  kQuestOrientationBoth,
+];
+const String kQuestOrientationDefault = kQuestOrientationBoth;
+
+String normalizeQuestOrientation(Object? raw) {
+  final value = (raw as String?)?.trim().toLowerCase();
+  return kQuestOrientationValues.contains(value)
+      ? value!
+      : kQuestOrientationDefault;
+}
+
 class Quest {
   final String id;
   final String title;
@@ -92,6 +111,9 @@ class Quest {
   final String? loadError;
   final List<String> pluginDependencies;
   final bool allowOpenContent;
+  /// `portrait` | `landscape` | `both`. Для `both` плеер показывает блоки,
+  /// размеченные под текущую ориентацию, и обычные блоки `any`.
+  final String screenOrientation;
   /// Язык, на котором написан квест (код из реестра интерфейсных языков:
   /// `ru`, `en`, `ja`, `pt-BR`). `null` — автор не указал. Нужен, чтобы в
   /// маркете первыми показывать квесты на языке игрока.
@@ -134,6 +156,7 @@ class Quest {
     this.loadError,
     this.pluginDependencies = const [],
     this.allowOpenContent = false,
+    this.screenOrientation = kQuestOrientationDefault,
     this.language,
   });
 
@@ -161,6 +184,9 @@ class Quest {
             .toList() ??
         const <String>[];
     final bool allowOpenContent = json['allowOpenContent'] as bool? ?? false;
+    final String screenOrientation = normalizeQuestOrientation(
+      json['screenOrientation'],
+    );
     final String? language = _stringOrNull(json['language']);
     final String? defaultPresetName = _stringOrNull(
       json['defaultButtonPresetName'],
@@ -226,6 +252,7 @@ class Quest {
       loadError: _stringOrNull(json['loadError']),
       pluginDependencies: pluginDeps,
       allowOpenContent: allowOpenContent,
+      screenOrientation: screenOrientation,
       language: language,
     );
   }
@@ -250,6 +277,7 @@ class Quest {
     'isReadOnly': isReadOnly,
     'isMarketDownloaded': isMarketDownloaded,
     'allowOpenContent': allowOpenContent,
+    'screenOrientation': screenOrientation,
     if (marketQuestId != null) 'marketQuestId': marketQuestId,
     if (authorId != null) 'authorId': authorId,
     'authorIsVerified': authorIsVerified,
@@ -307,6 +335,7 @@ class Quest {
     String? loadError,
     List<String>? pluginDependencies,
     bool? allowOpenContent,
+    String? screenOrientation,
     String? language,
   }) {
     return Quest(
@@ -347,6 +376,7 @@ class Quest {
       loadError: loadError ?? this.loadError,
       pluginDependencies: pluginDependencies ?? this.pluginDependencies,
       allowOpenContent: allowOpenContent ?? this.allowOpenContent,
+      screenOrientation: screenOrientation ?? this.screenOrientation,
       language: language ?? this.language,
     );
   }

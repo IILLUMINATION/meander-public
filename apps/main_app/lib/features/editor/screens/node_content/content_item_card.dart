@@ -21,6 +21,9 @@ class ContentItemCard extends StatelessWidget {
   final VoidCallback? onOnAppearTriggerTap;
   final VoidCallback? onOnPressTriggerTap;
   final VoidCallback? onLayoutSettings;
+
+  /// Смена ориентации блока: `any` | `portrait` | `landscape`.
+  final ValueChanged<String>? onLayoutScopeChanged;
   final VoidCallback? onCopy; // <-- НОВЫЙ КОЛЛБЕК
   final VoidCallback? onPasteInto;
   final VoidCallback? onSaveAsTemplate;
@@ -64,6 +67,7 @@ class ContentItemCard extends StatelessWidget {
     this.onOnAppearTriggerTap,
     this.onOnPressTriggerTap,
     this.onLayoutSettings,
+    this.onLayoutScopeChanged,
     this.onCopy, // <--
     this.onPasteInto,
     this.onSaveAsTemplate,
@@ -327,6 +331,8 @@ class ContentItemCard extends StatelessWidget {
                   ],
                   if (onLayoutSettings != null)
                     _buildFlexButton(item.flex, onLayoutSettings!),
+                  if (onLayoutScopeChanged != null)
+                    _buildLayoutScopeButton(context, item),
                   if (onCopy != null)
                     _buildIconButton(
                       Icons.copy,
@@ -463,6 +469,90 @@ class ContentItemCard extends StatelessWidget {
     );
   }
 
+  IconData _layoutScopeIcon(String scope) {
+    return switch (scope) {
+      kLayoutScopePortrait => Icons.stay_current_portrait_rounded,
+      kLayoutScopeLandscape => Icons.stay_current_landscape_rounded,
+      _ => Icons.devices_rounded,
+    };
+  }
+
+  String _layoutScopeLabel(String scope) {
+    return switch (scope) {
+      kLayoutScopePortrait => tr('Только портрет'),
+      kLayoutScopeLandscape => tr('Только альбом'),
+      _ => tr('Любая ориентация'),
+    };
+  }
+
+  Widget _buildLayoutScopeButton(BuildContext context, ContentItem item) {
+    final scheme = Theme.of(context).colorScheme;
+    final scoped = item.layoutScope != kLayoutScopeAny;
+    final tooltip =
+        '${tr('Отображение')}: ${_layoutScopeLabel(item.layoutScope)}';
+    return Tooltip(
+      message: tooltip,
+      child: InkResponse(
+        onTap: () => _pickLayoutScope(context, item),
+        radius: 20,
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            color: scoped
+                ? scheme.primary.withValues(alpha: 0.12)
+                : Colors.transparent,
+          ),
+          child: Icon(
+            _layoutScopeIcon(item.layoutScope),
+            size: 17,
+            color: scoped ? scheme.primary : scheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickLayoutScope(BuildContext context, ContentItem item) async {
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                tr('Где показывать блок'),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: Text(
+                tr(
+                  'Работает, когда в настройках квеста выбрана любая ориентация',
+                ),
+              ),
+            ),
+            for (final scope in kLayoutScopeValues)
+              RadioListTile<String>(
+                value: scope,
+                groupValue: item.layoutScope,
+                onChanged: (value) => Navigator.pop(sheetContext, value),
+                title: Text(_layoutScopeLabel(scope)),
+                secondary: Icon(_layoutScopeIcon(scope)),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (selected == null || selected == item.layoutScope) return;
+    onLayoutScopeChanged?.call(selected);
+  }
+
   Widget _buildIconButton(
     IconData icon,
     Color color,
@@ -595,10 +685,7 @@ class ContentItemCard extends StatelessWidget {
     // Вставить внутрь — только для контейнеров (row/column).
     if (isContainer && onPasteInto != null) {
       items.add(
-        PopupMenuItem(
-          value: 'paste_into',
-          child: Text(tr('Вставить внутрь')),
-        ),
+        PopupMenuItem(value: 'paste_into', child: Text(tr('Вставить внутрь'))),
       );
     }
     // Триггеры: показываем, только если хост не вынес их в шапку.
@@ -618,7 +705,9 @@ class ContentItemCard extends StatelessWidget {
               hasTrigger ? Icons.bolt : Icons.bolt_outlined,
               size: 18,
             ),
-            title: Text(hasTrigger ? tr('Триггер: изменить') : tr('Добавить триггер')),
+            title: Text(
+              hasTrigger ? tr('Триггер: изменить') : tr('Добавить триггер'),
+            ),
           ),
         ),
       );
@@ -1021,7 +1110,9 @@ class ContentItemCard extends StatelessWidget {
           icon: Icons.chat_bubble_outline,
           accent: Colors.orangeAccent,
           subtitle: tr('Модальное окно'),
-          title: item.text?.isNotEmpty == true ? item.text! : tr('Модальное окно'),
+          title: item.text?.isNotEmpty == true
+              ? item.text!
+              : tr('Модальное окно'),
         );
       case 'chat':
         final senderName = item.senderName ?? tr('Отправитель');
