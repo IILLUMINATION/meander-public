@@ -1398,12 +1398,6 @@ class _ContainerEditorScreenState extends ConsumerState<ContainerEditorScreen> {
                 onRename: (item.type == 'row' || item.type == 'column')
                     ? () => _itemHelper.renameItem(index)
                     : null,
-                onLayoutScopeChanged: item.isTemplateInstance
-                    ? null
-                    : (scope) => _itemHelper.updateItem(
-                        index,
-                        _itemHelper.getItem(index).copyWith(layoutScope: scope),
-                      ),
                 onTriggerSettings: () => _itemHelper.showTriggerOptions(
                   index,
                   includeTargetNodeId:
