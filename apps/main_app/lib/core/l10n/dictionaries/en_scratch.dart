@@ -32,8 +32,6 @@ final Map<String, String> enScratch = {
   'Редактор скриптов': 'Script editor',
   'Счётчик': 'Counter',
   'Точка входа': 'Entry point',
-  'Тяните блоки свободно · тап по полю — изменить · правый клик — меню':
-      'Drag blocks freely · tap a field to edit · right click for menu',
   'да': 'yes',
   'везде: {p0}': 'everywhere: {p0}',
   'диапазон': 'range',

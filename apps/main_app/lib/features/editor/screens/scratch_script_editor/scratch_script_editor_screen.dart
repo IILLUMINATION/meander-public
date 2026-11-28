@@ -1057,15 +1057,6 @@ class _ScratchScriptEditorScreenState
                             top: 12,
                             child: _buildZoomControls(),
                           ),
-                          Positioned(
-                            left: 12,
-                            top: 12,
-                            right: 72,
-                            child: Align(
-                              alignment: Alignment.topLeft,
-                              child: _buildHint(),
-                            ),
-                          ),
                           if (hasSelection)
                             Positioned(
                               left: compact ? 12 : 16,
@@ -1262,27 +1253,6 @@ class _ScratchScriptEditorScreenState
         icon: Icon(icon, size: 20),
         tooltip: tooltip,
         onPressed: onPressed,
-      ),
-    );
-  }
-
-  Widget _buildHint() {
-    final scheme = Theme.of(context).colorScheme;
-    return IgnorePointer(
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: scheme.surface.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Text(
-          tr(
-            'Тяните блоки свободно · тап по полю — изменить · правый клик — меню',
-          ),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
-        ),
       ),
     );
   }

@@ -651,7 +651,7 @@ void main() {
   );
 
   testWidgets(
-    'на узком мобильном экране подсказка и панель выделения не лезут на зум и системный бар',
+    'на узком мобильном экране панель выделения не лезет на FAB и системный бар',
     (tester) async {
       tester.view.physicalSize = const Size(360, 760);
       tester.view.devicePixelRatio = 1.0;
@@ -670,19 +670,7 @@ void main() {
       await _letDiskRead(tester);
       await tester.pumpAndSettle();
 
-      final hint = tester.getRect(
-        find.ancestor(
-          of: find.textContaining('Тяните блоки свободно'),
-          matching: find.byType(Container),
-        ).first,
-      );
-      final zoomIn = tester.getRect(find.byTooltip('Приблизить'));
-      expect(
-        hint.overlaps(zoomIn),
-        isFalse,
-        reason: 'подсказка не должна залезать на кнопки зума',
-      );
-      expect(hint.right, lessThanOrEqualTo(zoomIn.left));
+      expect(find.textContaining('Тяните блоки свободно'), findsNothing);
 
       final painter = _painter(tester);
       final head = painter.layout.rows.firstWhere(
