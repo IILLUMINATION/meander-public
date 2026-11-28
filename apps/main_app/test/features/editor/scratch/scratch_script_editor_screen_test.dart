@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,6 +29,33 @@ void main() {
   const questId = 'scratch-smoke-quest';
   const scriptId = 'intro';
 
+  void writeInitialScript(String id, {Map<String, Offset> layout = const {}}) {
+    final path = QuestPaths.scriptFile(questId, '$id.json');
+    final file = File('${appDir.path}/$path');
+    if (!file.parent.existsSync()) file.parent.createSync(recursive: true);
+    final payload = <String, dynamic>{
+      'id': id,
+      'name': 'Вступление',
+      'blocks': [
+        {
+          'type': 'event',
+          'id': 'event-1',
+          'eventType': 'onNodeEnter',
+          'children': [
+            {'type': 'wait', 'id': 'wait-1', 'expression': '500'},
+          ],
+        },
+      ],
+      if (layout.isNotEmpty)
+        'layout': {
+          for (final entry in layout.entries)
+            entry.key: {'x': entry.value.dx, 'y': entry.value.dy},
+        },
+    };
+    file.writeAsStringSync(jsonEncode(payload));
+    FileStorage.invalidateJsonCache([path]);
+  }
+
   setUpAll(() async {
     appDir = await Directory.systemTemp.createTemp('mnd_scratch_smoke');
     FileStorage.overrideAppDirectory(appDir);
@@ -35,26 +64,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     ScriptDocumentStore.resetQueuesForTest();
-    final file = File(
-      '${appDir.path}/${QuestPaths.scriptFile(questId, '$scriptId.json')}',
-    );
-    if (!file.parent.existsSync()) file.parent.createSync(recursive: true);
-    file.writeAsStringSync('''
-{
-  "id": "$scriptId",
-  "name": "Вступление",
-  "blocks": [
-    {
-      "type": "event",
-      "id": "event-1",
-      "eventType": "onNodeEnter",
-      "children": [
-        {"type": "wait", "id": "wait-1", "expression": "500"}
-      ]
-    }
-  ]
-}
-''');
+    writeInitialScript(scriptId);
   });
 
   tearDown(() {
@@ -444,6 +454,253 @@ void main() {
       expect(eventHead.block.id, 'event-1');
     },
   );
+
+  testWidgets('меню копирует весь скрипт как JSON с позициями блоков', (
+    tester,
+  ) async {
+    writeInitialScript(
+      scriptId,
+      layout: const {
+        'event-1': Offset(420, 180),
+        'wait-1': Offset(900, 700),
+        'stale': Offset(-10, -20),
+      },
+    );
+    String? copied;
+    _mockClipboard(tester, onWrite: (value) => copied = value);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: ScratchScriptEditorScreen(questId: questId, scriptId: scriptId),
+      ),
+    );
+    await _letDiskRead(tester);
+    await tester.pumpAndSettle();
+
+    await _openScriptMenu(tester);
+    expect(find.text('Скопировать скрипт как JSON'), findsOneWidget);
+    expect(find.text('Импортировать JSON из буфера'), findsOneWidget);
+    await tester.tap(find.text('Скопировать скрипт как JSON'));
+    await tester.pumpAndSettle();
+
+    expect(copied, isNotNull);
+    final payload = jsonDecode(copied!) as Map<String, dynamic>;
+    expect(payload['id'], scriptId);
+    expect(payload['name'], 'Вступление');
+    expect(payload['layout'], {
+      'event-1': {'x': 420.0, 'y': 180.0},
+    });
+    final blocks = payload['blocks'] as List;
+    expect(blocks, hasLength(1));
+    expect((blocks.single as Map)['id'], 'event-1');
+    expect(((blocks.single as Map)['children'] as List).single['id'], 'wait-1');
+    expect(find.text('Скрипт скопирован в буфер как текст'), findsOneWidget);
+  });
+
+  testWidgets('импорт JSON заменяет скрипт и сохраняет его в том же файле', (
+    tester,
+  ) async {
+    const importScriptId = 'clipboard-import';
+    writeInitialScript(
+      importScriptId,
+      layout: const {'event-1': Offset(800, 600)},
+    );
+    const importedJson = '''
+{
+  "id": "another-script",
+  "name": "Импортированный",
+  "blocks": [
+    {
+      "type": "event",
+      "id": "event-import",
+      "eventType": "onNodeEnter",
+      "children": [
+        {"type": "wait", "id": "wait-import", "expression": "900"}
+      ]
+    }
+  ],
+  "layout": {
+    "event-import": {"x": -240, "y": 320},
+    "wait-import": {"x": 10, "y": 20},
+    "stale": {"x": 1, "y": 2},
+    "bad": "nope"
+  }
+}
+''';
+    _mockClipboard(tester, text: importedJson);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ScratchScriptEditorScreen(
+          questId: questId,
+          scriptId: importScriptId,
+        ),
+      ),
+    );
+    await _letDiskRead(tester);
+    await tester.pumpAndSettle();
+
+    await _openScriptMenu(tester);
+    await tester.tap(find.text('Импортировать JSON из буфера'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Заменить текущий скрипт содержимым из буфера?'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Заменить'));
+    await tester.pumpAndSettle();
+
+    final file = File(
+      '${appDir.path}/${QuestPaths.scriptFile(questId, '$importScriptId.json')}',
+    );
+    await _waitForScriptFile(tester, file, 'event-import');
+    final rows = _painter(tester).layout.rows;
+    final ids = rows.map((row) => row.block.id).toSet();
+    expect(ids, containsAll(<String>{'event-import', 'wait-import'}));
+    expect(ids.contains('event-1'), isFalse);
+    final importedHead = rows.firstWhere(
+      (row) =>
+          row.kind == ScratchRowKind.head && row.block.id == 'event-import',
+    );
+    expect(importedHead.rect.topLeft, const Offset(-240, 320));
+    expect(find.text('Импортированный'), findsOneWidget);
+
+    final saved = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    expect(saved['id'], importScriptId);
+    expect(saved['name'], 'Импортированный');
+    expect((saved['blocks'] as List).single['id'], 'event-import');
+    expect(saved['layout'], {
+      'event-import': {'x': -240.0, 'y': 320.0},
+    });
+  });
+
+  testWidgets('импорт принимает голый список и сохраняет текущее имя', (
+    tester,
+  ) async {
+    const listScriptId = 'clipboard-list';
+    writeInitialScript(
+      listScriptId,
+      layout: const {'event-1': Offset(700, 500)},
+    );
+    _mockClipboard(
+      tester,
+      text: jsonEncode([
+        {
+          'type': 'event',
+          'id': 'event-list',
+          'eventType': 'onQuestStart',
+          'children': [
+            {'type': 'wait', 'id': 'wait-list', 'expression': '100'},
+          ],
+        },
+      ]),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ScratchScriptEditorScreen(
+          questId: questId,
+          scriptId: listScriptId,
+        ),
+      ),
+    );
+    await _letDiskRead(tester);
+    await tester.pumpAndSettle();
+
+    await _openScriptMenu(tester);
+    await tester.tap(find.text('Импортировать JSON из буфера'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Заменить'));
+    await tester.pumpAndSettle();
+
+    final rows = _painter(tester).layout.rows;
+    final ids = rows.map((row) => row.block.id).toSet();
+    expect(ids, contains('event-list'));
+    expect(ids.contains('event-1'), isFalse);
+    final importedHead = rows.firstWhere(
+      (row) => row.kind == ScratchRowKind.head && row.block.id == 'event-list',
+    );
+    expect(importedHead.rect.topLeft, Offset.zero);
+    expect(find.text('Вступление'), findsOneWidget);
+
+    final file = File(
+      '${appDir.path}/${QuestPaths.scriptFile(questId, '$listScriptId.json')}',
+    );
+    await _waitForScriptFile(tester, file, 'event-list');
+    final saved = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    expect(saved.containsKey('layout'), isFalse);
+  });
+
+  testWidgets('битый JSON не меняет текущий скрипт', (tester) async {
+    const invalidScriptId = 'clipboard-invalid';
+    writeInitialScript(invalidScriptId);
+    _mockClipboard(tester, text: '{broken');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ScratchScriptEditorScreen(
+          questId: questId,
+          scriptId: invalidScriptId,
+        ),
+      ),
+    );
+    await _letDiskRead(tester);
+    await tester.pumpAndSettle();
+
+    await _openScriptMenu(tester);
+    await tester.tap(find.text('Импортировать JSON из буфера'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('В буфере невалидный JSON'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    final ids = _painter(tester).layout.rows.map((row) => row.block.id).toSet();
+    expect(ids, contains('event-1'));
+    final file = File(
+      '${appDir.path}/${QuestPaths.scriptFile(questId, '$invalidScriptId.json')}',
+    );
+    expect(file.readAsStringSync(), contains('event-1'));
+  });
+}
+
+Future<void> _openScriptMenu(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Ещё'));
+  await tester.pumpAndSettle();
+}
+
+void _mockClipboard(
+  WidgetTester tester, {
+  String? text,
+  ValueChanged<String>? onWrite,
+}) {
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (call) async {
+      if (call.method == 'Clipboard.getData') {
+        return text == null ? null : {'text': text};
+      }
+      if (call.method == 'Clipboard.setData') {
+        onWrite?.call((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    },
+  );
+  addTearDown(
+    () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    ),
+  );
+}
+
+Future<void> _waitForScriptFile(
+  WidgetTester tester,
+  File file,
+  String expected,
+) async {
+  for (var i = 0; i < 20; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    if (file.existsSync() && file.readAsStringSync().contains(expected)) return;
+  }
+  fail('скрипт не сохранился: $expected');
 }
 
 ScratchScriptPainter _painter(WidgetTester tester) {

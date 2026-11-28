@@ -1,15 +1,18 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 
 import 'package:canvas_app/core/l10n/l10n.dart';
 import 'package:canvas_app/core/utils/error_text.dart';
 import 'package:canvas_app/features/editor/providers/visual_script_clipboard_provider.dart';
 import 'package:canvas_app/features/editor/screens/visual_script_editor/action_picker_screen.dart';
 import 'package:canvas_app/features/editor/screens/visual_script_editor/block_models.dart';
+import 'package:canvas_app/features/editor/screens/visual_script_editor/parser.dart';
 import 'package:canvas_app/features/editor/screens/visual_script_editor/script_block_shell.dart';
 import 'package:canvas_app/features/editor/screens/visual_script_editor/script_signature.dart';
 import 'package:canvas_app/features/editor/screens/visual_script_editor/script_validator.dart';
@@ -903,6 +906,149 @@ class _ScratchScriptEditorScreenState
     _markDirty();
   }
 
+  Future<void> _copyScriptAsTextToClipboard() async {
+    final layout = _rootLayout();
+    final payload = {
+      'id': widget.scriptId,
+      'name': _scriptName,
+      'blocks': _blocks.map((block) => block.toJson()).toList(),
+      if (layout.isNotEmpty)
+        'layout': {
+          for (final entry in layout.entries)
+            entry.key: {'x': entry.value.dx, 'y': entry.value.dy},
+        },
+    };
+    final prettyJson = const JsonEncoder.withIndent('  ').convert(payload);
+    try {
+      await Clipboard.setData(ClipboardData(text: prettyJson));
+    } catch (e) {
+      if (mounted) {
+        _showSnack(trf('Ошибка: {p0}', {'p0': friendlyError(e)}), error: true);
+      }
+      return;
+    }
+    if (mounted) {
+      _showSnack(tr('Скрипт скопирован в буфер как текст'), success: true);
+    }
+  }
+
+  Future<void> _importScriptFromClipboardText() async {
+    ClipboardData? data;
+    try {
+      data = await Clipboard.getData('text/plain');
+    } catch (e) {
+      if (mounted) {
+        _showSnack(trf('Ошибка: {p0}', {'p0': friendlyError(e)}), error: true);
+      }
+      return;
+    }
+    final raw = data?.text?.trim();
+    if (raw == null || raw.isEmpty) {
+      if (mounted) _showSnack(tr('Буфер обмена пуст'), error: true);
+      return;
+    }
+
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      if (mounted) _showSnack(tr('В буфере невалидный JSON'), error: true);
+      return;
+    }
+
+    List<dynamic>? blocksJson;
+    String? importedName;
+    Map<String, Offset> importedLayout = const {};
+    if (decoded is Map) {
+      final map = Map<String, dynamic>.from(decoded);
+      final blocks = map['blocks'];
+      if (blocks is List) {
+        blocksJson = blocks;
+      }
+      final name = map['name']?.toString().trim();
+      if (name != null && name.isNotEmpty) {
+        importedName = name;
+      }
+      importedLayout = ScriptDocumentStore.parseLayout(map['layout']);
+    } else if (decoded is List) {
+      blocksJson = decoded;
+    }
+
+    if (blocksJson == null) {
+      if (mounted) {
+        _showSnack(
+          tr('JSON должен содержать поле "blocks" или быть списком блоков'),
+          error: true,
+        );
+      }
+      return;
+    }
+
+    List<VisualScriptBlock> parsedBlocks;
+    try {
+      parsedBlocks = ScriptParser.parseBlocks(blocksJson);
+    } catch (e) {
+      if (mounted) {
+        _showSnack(
+          trf('Не удалось импортировать блоки: {p0}', {'p0': friendlyError(e)}),
+          error: true,
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    final rootIds = parsedBlocks.map((block) => block.id).toSet();
+    final importedOrigins = <String, Offset>{
+      for (final entry in importedLayout.entries)
+        if (rootIds.contains(entry.key)) entry.key: entry.value,
+    };
+
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (context) {
+        final scheme = Theme.of(context).colorScheme;
+        return AlertDialog(
+          title: Text(tr('Импорт из буфера')),
+          content: Text(tr('Заменить текущий скрипт содержимым из буфера?')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(tr('Отмена')),
+            ),
+            FilledButton.tonal(
+              onPressed: () => Navigator.pop(context, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.tertiaryContainer,
+                foregroundColor: scheme.onTertiaryContainer,
+              ),
+              child: Text(tr('Заменить')),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _blocks = parsedBlocks;
+      if (importedName != null) {
+        _scriptName = importedName;
+      }
+      _selectedId = null;
+      _origins
+        ..clear()
+        ..addAll(importedOrigins);
+      _relayout();
+    });
+    _markDirty();
+    await _saveScript();
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _fit();
+    });
+  }
+
   void _showSnack(
     String text, {
     bool success = false,
@@ -991,6 +1137,39 @@ class _ScratchScriptEditorScreenState
                       _showSnack(tr('Сохранено'), success: true);
                     },
               icon: const Icon(Icons.save_rounded),
+            ),
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert_rounded),
+              tooltip: tr('Ещё'),
+              onSelected: (value) {
+                if (value == 'copy_script_text') {
+                  _copyScriptAsTextToClipboard();
+                } else if (value == 'paste_script_text') {
+                  _importScriptFromClipboardText();
+                }
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: 'copy_script_text',
+                  child: Row(
+                    children: [
+                      Icon(Icons.copy_all_rounded, size: 18),
+                      SizedBox(width: 12),
+                      Expanded(child: Text(tr('Скопировать скрипт как JSON'))),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'paste_script_text',
+                  child: Row(
+                    children: [
+                      Icon(Icons.content_paste_rounded, size: 18),
+                      SizedBox(width: 12),
+                      Expanded(child: Text(tr('Импортировать JSON из буфера'))),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ],
         ),
