@@ -62,6 +62,7 @@ class ScratchBlockView {
     required this.title,
     this.values = const [],
     this.fieldKinds = const [],
+    this.trailingTitle,
     this.caption,
   });
 
@@ -78,11 +79,14 @@ class ScratchBlockView {
   ScratchFieldKind? fieldKindAt(int index) =>
       index < fieldKinds.length ? fieldKinds[index] : null;
 
+  /// Неизменяемое замыкающее слово на корпусе после чипов (например, «то»).
+  final String? trailingTitle;
+
   /// Подпись под заголовком (адрес, комментарий).
   final String? caption;
 }
 
-/// Одна ветка контейнера: подпись и список блоков внутри.
+/// Одна ветка контейнера: подпись перемычки и список блоков внутри.
 class ScratchBranchSpec {
   const ScratchBranchSpec({this.label, required this.blocks});
 
@@ -102,7 +106,7 @@ List<ScratchBranchSpec> scratchBranchesOf(VisualScriptBlock block) {
     case ConditionBlock b:
       if (b.collapsed) return const [];
       return [
-        ScratchBranchSpec(label: tr('Если истина'), blocks: b.thenBlocks),
+        ScratchBranchSpec(blocks: b.thenBlocks),
         ScratchBranchSpec(label: tr('Иначе'), blocks: b.elseBlocks),
       ];
     case WhileBlock b:
@@ -210,6 +214,7 @@ ScratchBlockView scratchViewOf(VisualScriptBlock block) {
         title: tr('Если'),
         values: [_field(b.expression, 60)],
         fieldKinds: const [ScratchFieldKind.expression],
+        trailingTitle: tr('то'),
       );
 
     case AssignVariableBlock b:

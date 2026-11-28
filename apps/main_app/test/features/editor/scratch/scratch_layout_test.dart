@@ -101,8 +101,12 @@ void main() {
     test('пустая ветка занимает место и получает слот', () {
       final block = ConditionBlock();
       final layout = engine.layout([block]);
-      final empty = layout.rows.where((r) => r.kind == ScratchRowKind.empty);
-      expect(empty.length, 2, reason: 'then и else');
+      final frame = layout.frames.single;
+      expect(frame.mouths, hasLength(2), reason: 'then и else');
+      expect(frame.mouths[0].height, ScratchMetrics.emptyHeight);
+      expect(frame.mouths[1].height, ScratchMetrics.emptyHeight);
+      expect(frame.arms, hasLength(1));
+      expect(frame.arms.single.label, 'Иначе');
       expect(layout.slots.length, 2, reason: 'по слоту на ветку, корень — не слот');
     });
   });
@@ -269,6 +273,66 @@ void main() {
         layout.blockAt(Offset(frame.rect.left + 4, frame.rect.bottom - 6)),
         isNull,
       );
+    });
+
+    test('нижний хвост C-блока не перехватывается его внутренней веткой', () {
+      final condition = ConditionBlock();
+      final event = EventBlock(children: [condition]);
+      final layout = engine.layout([event]);
+      final frame = layout.frameRectOf(condition.id)!;
+
+      final onTail = Offset(
+        frame.left + ScratchMetrics.indent + 20,
+        frame.bottom - ScratchMetrics.tailHeight / 2,
+      );
+      final slot = layout.slotAt(onTail);
+      expect(slot, isNotNull);
+      expect(slot!.key, '${event.id}:0');
+      expect(layout.insertIndexIn(slot, onTail.dy), 1);
+
+      final insideElse = Offset(
+        frame.left + ScratchMetrics.indent + 20,
+        frame.bottom - ScratchMetrics.tailHeight - ScratchMetrics.emptyHeight / 2,
+      );
+      expect(layout.slotAt(insideElse)?.key, '${condition.id}:1');
+    });
+
+    test('visibleRows не теряет высокое событие перед обычным блоком', () {
+      final event = EventBlock();
+      final delay = DelayBlock();
+      final layout = engine.layout(
+        [event, delay],
+        origins: {
+          event.id: const Offset(0, 0),
+          delay.id: const Offset(300, 10),
+        },
+      );
+      // Шапка события [0..48], шапка обычного блока [10..50]: на view.top=42
+      // оба блока пересекают видимую область.
+      final visible = layout.visibleRows(const Rect.fromLTWH(-50, 42, 600, 100));
+      expect(visible.any((r) => r.block.id == event.id), isTrue);
+    });
+
+    test('findFreeScratchSpot оставляет свободную точку и сдвигает при наложении', () {
+      const preferred = Offset(100, 100);
+      const size = Size(180, 40);
+      expect(
+        findFreeScratchSpot(
+          preferred: preferred,
+          size: size,
+          occupied: const [Rect.fromLTWH(400, 400, 180, 40)],
+        ),
+        preferred,
+      );
+
+      final obstacle = const Rect.fromLTWH(90, 90, 220, 88);
+      final spot = findFreeScratchSpot(
+        preferred: preferred,
+        size: size,
+        occupied: [obstacle],
+      );
+      expect(obstacle.overlaps(spot & size), isFalse);
+      expect((spot - preferred).distance, lessThan(260));
     });
   });
 

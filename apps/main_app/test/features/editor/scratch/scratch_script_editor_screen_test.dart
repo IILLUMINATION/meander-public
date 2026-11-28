@@ -158,14 +158,18 @@ void main() {
     final afterPainter = _painter(tester);
     expect(afterPainter.camera.offset, offsetBefore);
     expect(afterPainter.camera.scale, scaleBefore);
-    final viewportCenter = _viewportCenter(tester, afterPainter);
-    expect(
-      after.headRectOf(added)!.center.dx,
-      closeTo(viewportCenter.dx, 0.01),
+    final addedRect = after.headRectOf(added)!;
+    final eventRect = after.headRectOf('event-1')!;
+    final waitRect = after.headRectOf('wait-1')!;
+    expect(addedRect.overlaps(eventRect), isFalse);
+    expect(addedRect.overlaps(waitRect), isFalse);
+    final visible = afterPainter.camera.visibleWorldRect(
+      _canvasRect(tester).size,
     );
+    expect(visible.contains(addedRect.center), isTrue);
     expect(
-      after.headRectOf(added)!.center.dy,
-      closeTo(viewportCenter.dy, 0.01),
+      (addedRect.center - _viewportCenter(tester, afterPainter)).distance,
+      lessThan(220),
     );
     expect(tester.takeException(), isNull);
   });
@@ -231,9 +235,12 @@ void main() {
       expect((eventHead.block as EventBlock).children, hasLength(1));
       expect(after.camera.offset, offsetBefore);
       expect(after.camera.scale, scaleBefore);
-      final viewportCenter = _viewportCenter(tester, after);
-      expect(added.rect.center.dx, closeTo(viewportCenter.dx, 0.01));
-      expect(added.rect.center.dy, closeTo(viewportCenter.dy, 0.01));
+      final eventRect = after.layout.headRectOf('event-1')!;
+      final waitRect = after.layout.headRectOf('wait-1')!;
+      expect(added.rect.overlaps(eventRect), isFalse);
+      expect(added.rect.overlaps(waitRect), isFalse);
+      final visible = after.camera.visibleWorldRect(_canvasRect(tester).size);
+      expect(visible.contains(added.rect.center), isTrue);
       expect(tester.takeException(), isNull);
     },
   );
@@ -442,6 +449,269 @@ void main() {
       );
       expect(freed.depth, 0, reason: 'бросок в пустоту делает блок корнем');
       expect(eventHead.block.id, 'event-1');
+    },
+  );
+
+  testWidgets(
+    'блок примагничивается снизу к условию внутри события и в корне',
+    (tester) async {
+      const condScriptId = 'cond_snap';
+      final file = File(
+        '${appDir.path}/${QuestPaths.scriptFile(questId, '$condScriptId.json')}',
+      );
+      file.writeAsStringSync('''
+{
+  "id": "$condScriptId",
+  "name": "Условие",
+  "blocks": [
+    {
+      "type": "event",
+      "id": "event-1",
+      "eventType": "onNodeEnter",
+      "children": [
+        {
+          "type": "condition",
+          "id": "cond-1",
+          "expression": "a == 1",
+          "then_blocks": [],
+          "else_blocks": []
+        }
+      ]
+    },
+    {
+      "type": "wait",
+      "id": "wait-free",
+      "expression": "100"
+    }
+  ]
+}
+''');
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: ScratchScriptEditorScreen(
+              questId: questId,
+              scriptId: condScriptId,
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        if (find.text('Условие').evaluate().isNotEmpty) break;
+      }
+      await tester.pumpAndSettle();
+
+      final painter = _painter(tester);
+      final condFrame = painter.layout.frameRectOf('cond-1')!;
+      final freeRow = painter.layout.rows.firstWhere(
+        (r) => r.kind == ScratchRowKind.head && r.block.id == 'wait-free',
+      );
+      // Бросаем блок в зону примагничивания сразу под хвостом условия (снаружи
+      // event-1:0, чтобы сработало именно прилипание _snapBlockAt).
+      final snapTarget = Offset(
+        condFrame.left + 80,
+        condFrame.bottom + 14,
+      );
+      final start = _globalOf(tester, painter, freeRow.rect.center);
+      final drop = _globalOf(tester, painter, snapTarget);
+      await tester.dragFrom(start, drop - start);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final after = _painter(tester).layout;
+      final event = after.rows
+          .firstWhere((r) => r.block.id == 'event-1')
+          .block as EventBlock;
+      expect(
+        event.children.map((b) => b.id).toList(),
+        ['cond-1', 'wait-free'],
+        reason: 'блок должен примагнититься снизу к условию внутри события',
+      );
+      final snappedRow = after.rows.firstWhere(
+        (r) => r.kind == ScratchRowKind.head && r.block.id == 'wait-free',
+      );
+      expect(snappedRow.rect.top, closeTo(condFrame.bottom, 0.5));
+
+      FileStorage.invalidateJsonCache([
+        QuestPaths.scriptFile(questId, '$condScriptId.json'),
+      ]);
+    },
+  );
+
+  testWidgets(
+    'вставка после события добавляет блок в его стек, а не в корень',
+    (tester) async {
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: ScratchScriptEditorScreen(
+              questId: questId,
+              scriptId: scriptId,
+            ),
+          ),
+        ),
+      );
+      await _letDiskRead(tester);
+      await tester.pumpAndSettle();
+
+      final painter = _painter(tester);
+      final waitRow = painter.layout.rows.firstWhere(
+        (r) => r.kind == ScratchRowKind.head && r.block.id == 'wait-1',
+      );
+      await tester.tapAt(_globalOf(tester, painter, _titlePoint(waitRow)));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Копировать'));
+      await tester.pump();
+
+      final eventRow = _painter(tester).layout.rows.firstWhere(
+        (r) => r.kind == ScratchRowKind.head && r.block.id == 'event-1',
+      );
+      await tester.tapAt(_globalOf(tester, painter, _titlePoint(eventRow)));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Вставить после'));
+      await tester.pump();
+
+      final after = _painter(tester).layout;
+      final event = after.rows
+          .firstWhere((r) => r.block.id == 'event-1')
+          .block as EventBlock;
+      expect(event.children, hasLength(2));
+      expect(
+        after.rows
+            .where((r) => r.kind == ScratchRowKind.head && r.depth == 0)
+            .length,
+        1,
+        reason: 'вставленный блок не должен оказаться сиротой в корне',
+      );
+    },
+  );
+
+  testWidgets(
+    'повторная вставка и дублирование в корне не накладывают блоки друг на друга',
+    (tester) async {
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: ScratchScriptEditorScreen(
+              questId: questId,
+              scriptId: scriptId,
+            ),
+          ),
+        ),
+      );
+      await _letDiskRead(tester);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Добавить событие'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Добавить событие'));
+      await tester.pump();
+
+      final rootsAfterAdd = _painter(tester).layout.rows
+          .where((r) => r.kind == ScratchRowKind.head && r.depth == 0)
+          .toList();
+      expect(rootsAfterAdd, hasLength(3));
+      for (var i = 0; i < rootsAfterAdd.length; i++) {
+        for (var j = i + 1; j < rootsAfterAdd.length; j++) {
+          expect(
+            rootsAfterAdd[i].rect.overlaps(rootsAfterAdd[j].rect),
+            isFalse,
+            reason: 'добавленные корневые блоки не должны перекрываться',
+          );
+        }
+      }
+
+      // Дублируем первый корневой блок: копия не должна лечь поверх соседей.
+      final painter = _painter(tester);
+      await tester.tapAt(
+        _globalOf(tester, painter, _titlePoint(rootsAfterAdd.first)),
+      );
+      await tester.pump();
+      await tester.tap(find.byTooltip('Дублировать'));
+      await tester.pump();
+
+      final rootsAfterDup = _painter(tester).layout.rows
+          .where((r) => r.kind == ScratchRowKind.head && r.depth == 0)
+          .toList();
+      expect(rootsAfterDup, hasLength(4));
+      for (var i = 0; i < rootsAfterDup.length; i++) {
+        for (var j = i + 1; j < rootsAfterDup.length; j++) {
+          expect(
+            rootsAfterDup[i].rect.overlaps(rootsAfterDup[j].rect),
+            isFalse,
+            reason: 'дубликат в корне не должен накладываться на соседей',
+          );
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'на узком мобильном экране подсказка и панель выделения не лезут на зум и системный бар',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 760);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.padding = const FakeViewPadding(top: 24, bottom: 48);
+      tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPadding);
+      addTearDown(tester.view.resetViewPadding);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: ScratchScriptEditorScreen(questId: questId, scriptId: scriptId),
+        ),
+      );
+      await _letDiskRead(tester);
+      await tester.pumpAndSettle();
+
+      final hint = tester.getRect(
+        find.ancestor(
+          of: find.textContaining('Тяните блоки свободно'),
+          matching: find.byType(Container),
+        ).first,
+      );
+      final zoomIn = tester.getRect(find.byTooltip('Приблизить'));
+      expect(
+        hint.overlaps(zoomIn),
+        isFalse,
+        reason: 'подсказка не должна залезать на кнопки зума',
+      );
+      expect(hint.right, lessThanOrEqualTo(zoomIn.left));
+
+      final painter = _painter(tester);
+      final head = painter.layout.rows.firstWhere(
+        (r) => r.kind == ScratchRowKind.head,
+      );
+      await tester.tapAt(_globalOf(tester, painter, _titlePoint(head)));
+      await tester.pump();
+
+      final bar = tester.getRect(
+        find.ancestor(
+          of: find.byTooltip('Дублировать'),
+          matching: find.byType(Card),
+        ),
+      );
+      final fab = tester.getRect(
+        find.ancestor(
+          of: find.text('Блок'),
+          matching: find.byType(FloatingActionButton),
+        ),
+      );
+      expect(bar.overlaps(fab), isFalse);
+      expect(
+        bar.bottom,
+        lessThanOrEqualTo(760 - 48),
+        reason: 'панель выделения должна быть выше системной навигации',
+      );
+      final deleteBtn = tester.getRect(find.byTooltip('Удалить'));
+      expect(deleteBtn.right, lessThanOrEqualTo(360));
+      expect(tester.takeException(), isNull);
     },
   );
 }

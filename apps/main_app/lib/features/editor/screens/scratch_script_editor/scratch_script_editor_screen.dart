@@ -440,7 +440,7 @@ class _ScratchScriptEditorScreenState
     }
 
     // 2. Прилипание к блоку/стеку — как SNAP_RADIUS в Blockly: бросок рядом
-    // с низом стека прикрепляет блок к нему, а не оставляет висеть.
+    // с низом стека или C-блока прикрепляет блок к нему, а не оставляет висеть.
     final snap = _snapBlockAt(world, block);
     if (snap != null) {
       final list = snap.row.ownerList!;
@@ -449,7 +449,7 @@ class _ScratchScriptEditorScreenState
         _dropSlot = ScratchListSlot(
           key: 'snap:${snap.row.block.id}',
           list: list,
-          rect: snap.row.rect,
+          rect: _snapTargetRect(snap.row),
         )..rows.add(snap.row);
         _dropIndex = index;
         _dropLine = _dropLineFor(_dropSlot!, index);
@@ -517,6 +517,9 @@ class _ScratchScriptEditorScreenState
     return ids;
   }
 
+  Rect _snapTargetRect(ScratchRow row) =>
+      _layout.frameRectOf(row.block.id) ?? row.rect;
+
   /// Ближайший блок в радиусе прилипания (любая строка, не только корень).
   _SnapRow? _snapBlockAt(Offset world, VisualScriptBlock dragged) {
     _SnapRow? best;
@@ -524,13 +527,21 @@ class _ScratchScriptEditorScreenState
     // растягиваться на пол-канваса.
     var bestDistance =
         ScratchMetrics.snapRadius / math.max(_camera.scale, 0.05);
+    final notchPoint = Offset(
+      _ghostTopLeft.dx + ScratchMetrics.notchInset,
+      _ghostTopLeft.dy,
+    );
     for (final row in _layout.rows) {
       if (row.kind != ScratchRowKind.head) continue;
       if (row.ownerList == null) continue;
       // Свой собственный блок не притягивает, а внутрь себя бросать нельзя.
       if (row.block.id == dragged.id) continue;
       if (blockOwnsList(dragged, row.ownerList!)) continue;
-      final distance = _distanceToRect(row.rect, world);
+      final targetRect = _snapTargetRect(row);
+      var distance = _distanceToRect(targetRect, world);
+      if (notchPoint.dy >= targetRect.bottom - ScratchMetrics.tailHeight) {
+        distance = math.min(distance, _distanceToRect(targetRect, notchPoint));
+      }
       if (distance < bestDistance) {
         bestDistance = distance;
         best = _SnapRow(row);
@@ -573,13 +584,18 @@ class _ScratchScriptEditorScreenState
     final left = slot.rect.left;
     final double y;
     if (slot.rows.isEmpty) {
-      y = slot.rect.top + 2;
+      y = slot.rect.height > ScratchMetrics.emptyHeight
+          ? slot.rect.bottom - ScratchMetrics.emptyHeight + 2
+          : slot.rect.top + 2;
     } else if (index <= 0) {
       y = slot.rows.first.rect.top - 2;
     } else if (index >= slot.rows.length) {
-      y = slot.rows.last.rect.bottom + 2;
+      y = _snapTargetRect(slot.rows.last).bottom + 2;
     } else {
-      y = (slot.rows[index - 1].rect.bottom + slot.rows[index].rect.top) / 2;
+      y =
+          (_snapTargetRect(slot.rows[index - 1]).bottom +
+              slot.rows[index].rect.top) /
+          2;
     }
     return Rect.fromLTWH(left, y - 2, width, 4);
   }
@@ -681,15 +697,22 @@ class _ScratchScriptEditorScreenState
     );
   }
 
+  List<Rect> _rootRects() => [
+    for (final root in _blocks) ?_blockRect(root),
+  ];
+
   Offset _freeSpot([VisualScriptBlock? block]) {
     if (_viewport.isEmpty) return Offset.zero;
     final center = _camera.screenToWorld(_viewport.center(Offset.zero));
-    if (block == null) return Offset(center.dx - 100, center.dy - 60);
-    return center -
-        Offset(
-          _engine.blockWidth(block) / 2,
-          ScratchMetrics.headHeightFor(block) / 2,
-        );
+    final size = block == null
+        ? const Size(200, 120)
+        : Size(_engine.blockWidth(block), _engine.blockHeight(block));
+    final preferred = center - Offset(size.width / 2, size.height / 2);
+    return findFreeScratchSpot(
+      preferred: preferred,
+      size: size,
+      occupied: _rootRects(),
+    );
   }
 
   Future<void> _addBlock() async {
@@ -752,16 +775,21 @@ class _ScratchScriptEditorScreenState
       case ScriptBlockMenuAction.duplicate:
         if (loc != null) {
           final copy = block.clone();
+          final rootRects = identical(loc.list, _blocks)
+              ? _rootRects()
+              : const <Rect>[];
           setState(() {
             loc.list.insert(loc.index + 1, copy);
             if (identical(loc.list, _blocks)) {
               final rect = _blockRect(block);
-              final origin = _origins[block.id];
-              _origins[copy.id] = origin != null
-                  ? origin + const Offset(24, 24)
-                  : rect == null
-                  ? _freeSpot()
+              final preferred = rect == null
+                  ? _freeSpot(copy)
                   : Offset(rect.left, rect.bottom + ScratchMetrics.rootGap);
+              _origins[copy.id] = findFreeScratchSpot(
+                preferred: preferred,
+                size: Size(_engine.blockWidth(copy), _engine.blockHeight(copy)),
+                occupied: rootRects,
+              );
             }
             _relayout();
           });
@@ -789,23 +817,40 @@ class _ScratchScriptEditorScreenState
       return;
     }
     final cloned = cloneBlocks(item.blocks);
-    final loc = locateBlockInTree(block.id, _blocks);
+    final pasteIntoEvent =
+        block is EventBlock && cloned.every((b) => b is! EventBlock);
+    final loc = pasteIntoEvent ? null : locateBlockInTree(block.id, _blocks);
     setState(() {
-      if (loc != null) {
+      if (pasteIntoEvent) {
+        block.collapsed = false;
+        block.children.insertAll(0, cloned);
+      } else if (loc != null) {
         loc.list.insertAll(loc.index + 1, cloned);
       } else {
         _blocks.addAll(cloned);
       }
-      // Вставленные в корень блоки не должны валиться друг на друга в (0,0).
-      if (loc == null || identical(loc.list, _blocks)) {
+      // Вставленные в корень блоки не должны валиться друг на друга в (0,0)
+      // и на уже существующие стеки.
+      if (!pasteIntoEvent && (loc == null || identical(loc.list, _blocks))) {
+        final occupied = _rootRects();
         final rect = _blockRect(block);
         var top = rect == null
             ? _freeSpot().dy
             : rect.bottom + ScratchMetrics.rootGap;
         final left = rect == null ? _freeSpot().dx : rect.left;
         for (final copy in cloned) {
-          _origins[copy.id] = Offset(left, top);
-          top += _engine.blockHeight(copy) + ScratchMetrics.rootGap;
+          final copySize = Size(
+            _engine.blockWidth(copy),
+            _engine.blockHeight(copy),
+          );
+          final spot = findFreeScratchSpot(
+            preferred: Offset(left, top),
+            size: copySize,
+            occupied: occupied,
+          );
+          _origins[copy.id] = spot;
+          occupied.add(spot & copySize);
+          top = spot.dy + copySize.height + ScratchMetrics.rootGap;
         }
       }
       _relayout();
@@ -943,6 +988,8 @@ class _ScratchScriptEditorScreenState
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final compact = MediaQuery.sizeOf(context).width < 520;
+    final hasSelection = _selectedBlock != null;
     return EditorDocumentBackScope(
       onBackPressed: () async {
         await _closeDocument();
@@ -999,43 +1046,73 @@ class _ScratchScriptEditorScreenState
             : Stack(
                 children: [
                   Positioned.fill(child: _buildCanvas()),
-                  if (_blocks.isEmpty) _buildEmptyState(),
-                  Positioned(right: 12, top: 12, child: _buildZoomControls()),
-                  Positioned(left: 12, top: 12, child: _buildHint()),
-                  if (_selectedBlock != null)
-                    Positioned(
-                      left: 16,
-                      bottom: 16,
-                      right: 140,
-                      child: Align(
-                        alignment: Alignment.bottomLeft,
-                        child: _buildSelectionBar(_selectedBlock!),
+                  Positioned.fill(
+                    child: SafeArea(
+                      top: false,
+                      child: Stack(
+                        children: [
+                          if (_blocks.isEmpty) _buildEmptyState(),
+                          Positioned(
+                            right: 12,
+                            top: 12,
+                            child: _buildZoomControls(),
+                          ),
+                          Positioned(
+                            left: 12,
+                            top: 12,
+                            right: 72,
+                            child: Align(
+                              alignment: Alignment.topLeft,
+                              child: _buildHint(),
+                            ),
+                          ),
+                          if (hasSelection)
+                            Positioned(
+                              left: compact ? 12 : 16,
+                              bottom: compact ? 12 : 16,
+                              right: compact ? 12 : 180,
+                              child: Align(
+                                alignment: compact
+                                    ? Alignment.bottomCenter
+                                    : Alignment.bottomLeft,
+                                child: _buildSelectionBar(_selectedBlock!),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
+                  ),
                 ],
               ),
         floatingActionButton: _isLoading
             ? null
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  if (!_isConditionalScript)
-                    FloatingActionButton.small(
-                      heroTag: 'scratch-add-event',
-                      onPressed: _addEvent,
-                      tooltip: tr('Добавить событие'),
-                      child: const Icon(Icons.flag_rounded),
+            : Padding(
+                // На узком экране панель выделения занимает всю нижнюю полосу,
+                // поэтому FAB поднимаются над ней и не перекрывают кнопки.
+                padding: EdgeInsets.only(
+                  bottom: compact && hasSelection ? 68 : 0,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (!_isConditionalScript)
+                      FloatingActionButton.small(
+                        heroTag: 'scratch-add-event',
+                        onPressed: _addEvent,
+                        tooltip: tr('Добавить событие'),
+                        child: const Icon(Icons.flag_rounded),
+                      ),
+                    const SizedBox(height: 10),
+                    FloatingActionButton.extended(
+                      heroTag: 'scratch-add-block',
+                      onPressed: _addBlock,
+                      icon: const Icon(Icons.add_rounded),
+                      label: Text(tr('Блок')),
+                      tooltip: tr('Добавить блок'),
                     ),
-                  const SizedBox(height: 10),
-                  FloatingActionButton.extended(
-                    heroTag: 'scratch-add-block',
-                    onPressed: _addBlock,
-                    icon: const Icon(Icons.add_rounded),
-                    label: Text(tr('Блок')),
-                    tooltip: tr('Добавить блок'),
-                  ),
-                ],
+                  ],
+                ),
               ),
       ),
     );
@@ -1095,6 +1172,7 @@ class _ScratchScriptEditorScreenState
     final scheme = Theme.of(context).colorScheme;
     return Center(
       child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 24),
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
           color: scheme.surface,
@@ -1201,6 +1279,8 @@ class _ScratchScriptEditorScreenState
           tr(
             'Тяните блоки свободно · тап по полю — изменить · правый клик — меню',
           ),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
         ),
       ),
@@ -1210,6 +1290,21 @@ class _ScratchScriptEditorScreenState
   Widget _buildSelectionBar(VisualScriptBlock block) {
     final scheme = Theme.of(context).colorScheme;
     final collapsible = scratchIsCollapsible(block);
+    Widget actionButton({
+      required String tooltip,
+      required VoidCallback onPressed,
+      required IconData icon,
+    }) {
+      return IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        icon: Icon(icon),
+        iconSize: 20,
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+      );
+    }
+
     return Card(
       elevation: 3,
       margin: EdgeInsets.zero,
@@ -1220,52 +1315,53 @@ class _ScratchScriptEditorScreenState
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (collapsible)
-              IconButton(
-                tooltip: scratchIsCollapsed(block)
-                    ? tr('Развернуть')
-                    : tr('Свернуть'),
-                onPressed: () => _toggleCollapsed(block),
-                icon: Icon(
-                  scratchIsCollapsed(block)
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (collapsible)
+                actionButton(
+                  tooltip: scratchIsCollapsed(block)
+                      ? tr('Развернуть')
+                      : tr('Свернуть'),
+                  onPressed: () => _toggleCollapsed(block),
+                  icon: scratchIsCollapsed(block)
                       ? Icons.unfold_more_rounded
                       : Icons.unfold_less_rounded,
                 ),
+              actionButton(
+                tooltip: tr('Дублировать'),
+                onPressed: () =>
+                    _handleMenuAction(ScriptBlockMenuAction.duplicate, block),
+                icon: Icons.copy_all_rounded,
               ),
-            IconButton(
-              tooltip: tr('Дублировать'),
-              onPressed: () =>
-                  _handleMenuAction(ScriptBlockMenuAction.duplicate, block),
-              icon: const Icon(Icons.copy_all_rounded),
-            ),
-            IconButton(
-              tooltip: tr('Копировать'),
-              onPressed: () =>
-                  _handleMenuAction(ScriptBlockMenuAction.copy, block),
-              icon: const Icon(Icons.copy_rounded),
-            ),
-            IconButton(
-              tooltip: tr('Вырезать'),
-              onPressed: () =>
-                  _handleMenuAction(ScriptBlockMenuAction.cut, block),
-              icon: const Icon(Icons.content_cut_rounded),
-            ),
-            IconButton(
-              tooltip: tr('Вставить после'),
-              onPressed: () =>
-                  _handleMenuAction(ScriptBlockMenuAction.paste, block),
-              icon: const Icon(Icons.content_paste_rounded),
-            ),
-            IconButton(
-              tooltip: tr('Удалить'),
-              onPressed: () =>
-                  _handleMenuAction(ScriptBlockMenuAction.delete, block),
-              icon: const Icon(Icons.delete_outline_rounded),
-            ),
-          ],
+              actionButton(
+                tooltip: tr('Копировать'),
+                onPressed: () =>
+                    _handleMenuAction(ScriptBlockMenuAction.copy, block),
+                icon: Icons.copy_rounded,
+              ),
+              actionButton(
+                tooltip: tr('Вырезать'),
+                onPressed: () =>
+                    _handleMenuAction(ScriptBlockMenuAction.cut, block),
+                icon: Icons.content_cut_rounded,
+              ),
+              actionButton(
+                tooltip: tr('Вставить после'),
+                onPressed: () =>
+                    _handleMenuAction(ScriptBlockMenuAction.paste, block),
+                icon: Icons.content_paste_rounded,
+              ),
+              actionButton(
+                tooltip: tr('Удалить'),
+                onPressed: () =>
+                    _handleMenuAction(ScriptBlockMenuAction.delete, block),
+                icon: Icons.delete_outline_rounded,
+              ),
+            ],
+          ),
         ),
       ),
     );

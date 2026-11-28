@@ -82,4 +82,20 @@ void main() {
       reason: 'шип под хвостом',
     );
   });
+
+  test('E-форма: две вырезанные ветки разделены цветной перемычкой', () {
+    const frame = Rect.fromLTWH(0, 0, 220, 126);
+    const mouth1 = Rect.fromLTRB(20, 40, 220, 64);
+    const mouth2 = Rect.fromLTRB(20, 90, 220, 114);
+    final path = ScratchShape.container(
+      frame,
+      mouth1,
+      bodies: const [mouth1, mouth2],
+    );
+
+    expect(path.contains(const Offset(100, 52)), isFalse, reason: 'ветка then');
+    expect(path.contains(const Offset(100, 77)), isTrue, reason: 'перемычка иначе');
+    expect(path.contains(const Offset(100, 102)), isFalse, reason: 'ветка else');
+    expect(path.contains(const Offset(10, 77)), isTrue, reason: 'левая колонка');
+  });
 }

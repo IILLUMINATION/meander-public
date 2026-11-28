@@ -97,28 +97,45 @@ class ScratchShape {
       RRect.fromRectAndRadius(rect, Radius.circular(ScratchMetrics.headRadius)),
     );
 
-  /// C-форма: корпус минус тело ветки. Тело выходит за правую кромку, поэтому
-  /// правая сторона открыта, как в Scratch; скругление тела даёт закруглённые
-  /// внутренние углы.
-  static Path container(Rect rect, Rect body, {bool topNotch = true}) {
+  /// C/E-форма: корпус минус вырезы веток [bodies] (или одиночный [body]).
+  /// Вырезы выходят за правую кромку, поэтому правая сторона открыта, как в
+  /// Scratch; на потолке каждой ветки — внутренний шип стыковки.
+  static Path container(
+    Rect rect,
+    Rect body, {
+    List<Rect>? bodies,
+    bool topNotch = true,
+  }) {
     var outer = Path.combine(
       PathOperation.union,
       _rounded(rect),
       _pill(tabRect(rect)),
     );
-    final cut = Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTRB(
-            body.left,
-            body.top,
-            math.max(body.right, rect.right) + 24,
-            body.bottom,
+    final cuts = (bodies == null || bodies.isEmpty) ? [body] : bodies;
+    for (final cutRect in cuts) {
+      final cut = Path()
+        ..addRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTRB(
+              cutRect.left,
+              cutRect.top,
+              math.max(cutRect.right, rect.right) + 24,
+              cutRect.bottom,
+            ),
+            Radius.circular(ScratchMetrics.bodyRadius),
           ),
-          Radius.circular(ScratchMetrics.bodyRadius),
-        ),
+        );
+      outer = Path.combine(PathOperation.difference, outer, cut);
+    }
+    for (final cutRect in cuts) {
+      final innerTab = Rect.fromLTWH(
+        cutRect.left + ScratchMetrics.notchInset,
+        cutRect.top - ScratchMetrics.notchDepth,
+        ScratchMetrics.notchWidth,
+        ScratchMetrics.notchDepth * 2,
       );
-    outer = Path.combine(PathOperation.difference, outer, cut);
+      outer = Path.combine(PathOperation.union, outer, _pill(innerTab));
+    }
     if (topNotch) {
       outer = Path.combine(
         PathOperation.difference,
