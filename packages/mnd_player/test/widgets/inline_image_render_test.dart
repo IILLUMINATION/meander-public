@@ -696,4 +696,58 @@ void main() {
 
     expect(long, closeTo(short, 0.5));
   });
+
+  testWidgets('картинка в тексте и кнопке выровнена по вертикальному центру', (
+    tester,
+  ) async {
+    List<PlaceholderAlignment> alignments() {
+      final result = <PlaceholderAlignment>[];
+      void walk(InlineSpan span) {
+        if (span is WidgetSpan) {
+          result.add(span.alignment);
+          return;
+        }
+        if (span is TextSpan) {
+          for (final child in span.children ?? const <InlineSpan>[]) {
+            walk(child);
+          }
+        }
+      }
+
+      for (final rich in tester.allWidgets.whereType<RichText>()) {
+        walk(rich.text);
+      }
+      return result;
+    }
+
+    Future<void> expectCenteredInRichText(int textStart, int textEnd) async {
+      final imageFinder = find.byType(QuestInlineImage);
+      final richFinder = find
+          .ancestor(of: imageFinder, matching: find.byType(RichText))
+          .first;
+      final paragraph = tester.renderObject<RenderParagraph>(richFinder);
+      final textBox = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: textStart, extentOffset: textEnd),
+          )
+          .single;
+      final textCenterY =
+          tester.getTopLeft(richFinder).dy + (textBox.top + textBox.bottom) / 2;
+      final imageRect = tester.getRect(imageFinder);
+      expect(imageRect.center.dy, closeTo(textCenterY, 0.5));
+      expect(alignments(), everyElement(PlaceholderAlignment.middle));
+    }
+
+    await _renderText(tester, 'Атака [img=$_imagePath]');
+    await expectCenteredInRichText(0, 5);
+
+    await _renderText(tester, 'Атака [img=$_imagePath]', textFit: 'scale');
+    await expectCenteredInRichText(0, 5);
+
+    await _renderButton(tester, '[img=$_imagePath] Осмотреться');
+    await expectCenteredInRichText(2, 13);
+    final buttonRect = tester.getRect(find.byType(GlassButton));
+    final imageRect = tester.getRect(find.byType(QuestInlineImage));
+    expect(imageRect.center.dy, closeTo(buttonRect.center.dy, 0.5));
+  });
 }

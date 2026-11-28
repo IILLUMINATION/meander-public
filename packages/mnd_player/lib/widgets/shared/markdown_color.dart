@@ -100,7 +100,8 @@ class InlineImageNode extends SpanNode {
 
   @override
   InlineSpan build() => WidgetSpan(
-    alignment: PlaceholderAlignment.bottom,
+    alignment: PlaceholderAlignment.middle,
+    style: parentStyle,
     child: QuestInlineImage(
       questId: questId,
       path: path,

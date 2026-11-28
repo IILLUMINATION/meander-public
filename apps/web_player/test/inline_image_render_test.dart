@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mnd_core/models/content_item.dart';
 import 'package:mnd_core/utils/bounded_image_provider.dart';
@@ -362,5 +363,80 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1000));
     expect(find.byType(Image), findsNothing);
     expect(_drawnTexts(tester), anyElement(contains('A$tagБ')));
+  });
+
+  testWidgets('картинка выровнена по вертикальному центру текста и кнопки', (
+    tester,
+  ) async {
+    final assets = _bundle(assets: {_imagePath: _pngBytes});
+    await _renderText(tester, assets, 'Атака [img=$_imagePath]');
+
+    final spans = <WidgetSpan>[];
+    void walk(InlineSpan span) {
+      if (span is WidgetSpan) {
+        spans.add(span);
+        return;
+      }
+      if (span is TextSpan) span.children?.forEach(walk);
+    }
+
+    for (final rich in tester.allWidgets.whereType<RichText>()) {
+      walk(rich.text);
+    }
+    expect(spans, isNotEmpty);
+    expect(
+      spans.map((span) => span.alignment),
+      everyElement(PlaceholderAlignment.middle),
+    );
+    final imageFinder = find.byType(Image);
+    final richFinder = find
+        .ancestor(of: imageFinder, matching: find.byType(RichText))
+        .first;
+    final richBox = tester.renderObject<RenderParagraph>(richFinder);
+    final textBox = richBox
+        .getBoxesForSelection(const TextSelection(baseOffset: 0, extentOffset: 5))
+        .single;
+    final richOriginY = tester.getTopLeft(richFinder).dy;
+    final textCenterY = richOriginY + (textBox.top + textBox.bottom) / 2;
+    expect(tester.getRect(imageFinder).center.dy, closeTo(textCenterY, 0.5));
+
+    final buttonAssets = _bundle(assets: {_imagePath: _pngBytes});
+    final player = QuestPlayer(buttonAssets);
+    addTearDown(() {
+      player.dispose();
+      buttonAssets.dispose();
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: ItemView(
+              player: player,
+              item: ContentItem(
+                id: 'btn-1',
+                type: 'button',
+                text: '[img=$_imagePath] Осмотреться',
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final btnImageFinder = find.byType(Image);
+    final btnRichFinder = find
+        .ancestor(of: btnImageFinder, matching: find.byType(RichText))
+        .first;
+    final btnParagraph = tester.renderObject<RenderParagraph>(btnRichFinder);
+    final btnTextBox = btnParagraph
+        .getBoxesForSelection(const TextSelection(baseOffset: 2, extentOffset: 13))
+        .single;
+    final btnTextCenterY =
+        tester.getTopLeft(btnRichFinder).dy +
+        (btnTextBox.top + btnTextBox.bottom) / 2;
+    expect(
+      tester.getRect(btnImageFinder).center.dy,
+      closeTo(btnTextCenterY, 0.5),
+    );
   });
 }

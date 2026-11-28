@@ -1014,13 +1014,15 @@ class TextItemWidget extends ConsumerWidget {
         );
       }
       if (imageMatches.contains(match)) {
+        final imageStyle = spanStyle();
         spans.add(
           WidgetSpan(
-            alignment: PlaceholderAlignment.bottom,
+            alignment: PlaceholderAlignment.middle,
+            style: imageStyle,
             child: QuestInlineImage(
               questId: questId,
               path: normalizeInlineImagePath(match.group(1))!,
-              style: spanStyle(),
+              style: imageStyle,
               outlineOnly: outlineLayer != null,
             ),
           ),
@@ -1952,19 +1954,21 @@ class GlassButton extends StatelessWidget {
         );
       }
       if (imageMatches.contains(match)) {
+        final imageStyle = _buttonTextStyle(
+          textSize: textSize,
+          textWeight: textWeight,
+          letterSpacing: letterSpacing,
+          fontFamily: fontFamily,
+          color: defaultColor,
+        );
         spans.add(
           WidgetSpan(
-            alignment: PlaceholderAlignment.bottom,
+            alignment: PlaceholderAlignment.middle,
+            style: imageStyle,
             child: QuestInlineImage(
               questId: questId!,
               path: normalizeInlineImagePath(match.group(1))!,
-              style: _buttonTextStyle(
-                textSize: textSize,
-                textWeight: textWeight,
-                letterSpacing: letterSpacing,
-                fontFamily: fontFamily,
-                color: defaultColor,
-              ),
+              style: imageStyle,
             ),
           ),
         );
