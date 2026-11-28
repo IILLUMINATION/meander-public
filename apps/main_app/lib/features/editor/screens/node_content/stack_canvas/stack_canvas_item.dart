@@ -53,6 +53,8 @@ class StackCanvasItem extends CanvasItem {
       case 'row':
       case 'column':
         return const Color(0xFFE0C46C); // amber
+      case 'stack':
+        return const Color(0xFF6495ED); // cornflower
       case 'modal':
         return const Color(0xFFE49592); // red
       case 'plugin':
@@ -127,6 +129,8 @@ class StackCanvasItem extends CanvasItem {
         return tr('Ряд');
       case 'column':
         return tr('Колонка');
+      case 'stack':
+        return tr('Стек');
       case 'modal':
         return tr('Окно');
       case 'plugin':

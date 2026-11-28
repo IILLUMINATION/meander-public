@@ -118,6 +118,18 @@ void main() {
   Future<void> openSheet(WidgetTester tester) async {
     await tester.tap(find.byTooltip('Холст и фон стека'));
     await tester.pumpAndSettle();
+    final pinSection = find.byKey(const ValueKey('doc_section_pin'));
+    if (pinSection.evaluate().isNotEmpty &&
+        find.byKey(const ValueKey('pin_w')).evaluate().isEmpty) {
+      await tester.ensureVisible(pinSection);
+      await tester.tap(
+        find.descendant(
+          of: pinSection,
+          matching: find.text('Позиция на экране').first,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
     // Шит — модальный bottom sheet: содержимое ниже сгиба подводим скроллом,
     // иначе тапы по галкам растяжения просто не долетают до виджета.
     for (final label in ['Растянуть по высоте', 'Растянуть по ширине']) {
@@ -202,10 +214,30 @@ void main() {
     }
   });
 
+  Future<void> unlockEdgeResize(WidgetTester tester) async {
+    await openSheet(tester);
+    final viewSection = find.byKey(const ValueKey('doc_section_view'));
+    await tester.ensureVisible(viewSection);
+    await tester.tap(
+      find.descendant(
+        of: viewSection,
+        matching: find.text('Вид и привязки холста').first,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const ValueKey('canvas_resize_lock_toggle'));
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    await closeSheet(tester);
+  }
+
   testWidgets('редактор: драг нижней ручки — сколько px холста на 1 px пальца',
       (tester) async {
         useOwnerWindow(tester);
         await pumpCanvas(tester, buildStack());
+        await unlockEdgeResize(tester);
         final handle = find.byKey(const ValueKey('canvas_edge_handle'));
         expect(handle, findsOneWidget);
         final gesture = await tester.startGesture(tester.getCenter(handle));
@@ -233,6 +265,7 @@ void main() {
   ) async {
     useOwnerWindow(tester);
     await pumpCanvas(tester, buildStack());
+    await unlockEdgeResize(tester);
     for (var round = 0; round < 6; round++) {
       final handle = find.byKey(const ValueKey('canvas_edge_handle'));
       final start = tester.getCenter(handle);
@@ -259,6 +292,7 @@ void main() {
   ) async {
     useOwnerWindow(tester);
     await pumpCanvas(tester, buildStack());
+    await unlockEdgeResize(tester);
     final handle = find.byKey(const ValueKey('canvas_edge_handle'));
     final gesture = await tester.startGesture(tester.getCenter(handle));
     await gesture.moveBy(const Offset(0, 10));

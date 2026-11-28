@@ -108,6 +108,7 @@ class ItemEditorHelper {
     locked: original.locked,
     groupName: original.groupName,
     layerName: original.layerName,
+    folderName: original.folderName,
     behaviours: original.behaviours,
     templateRef: original.templateRef,
     templateVersion: original.templateVersion,

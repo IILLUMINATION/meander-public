@@ -127,11 +127,37 @@ void main() {
   Future<void> openSheet(WidgetTester tester) async {
     await tester.tap(find.byTooltip('Холст и фон стека'));
     await tester.pumpAndSettle();
+    final pinSection = find.byKey(const ValueKey('doc_section_pin'));
+    if (pinSection.evaluate().isNotEmpty &&
+        find.byKey(const ValueKey('pin_w')).evaluate().isEmpty) {
+      await tester.ensureVisible(pinSection);
+      await tester.tap(
+        find.descendant(
+          of: pinSection,
+          matching: find.text('Позиция на экране').first,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
   }
 
   Future<void> closeSheet(WidgetTester tester) async {
     await tester.tapAt(const Offset(360, 4));
     await tester.pumpAndSettle();
+  }
+
+  Future<void> unlockEdgeResize(WidgetTester tester) async {
+    await openSheet(tester);
+    final viewSection = find.byKey(const ValueKey('doc_section_view'));
+    await tester.ensureVisible(viewSection);
+    await tester.tap(viewSection);
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const ValueKey('canvas_resize_lock_toggle'));
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    await closeSheet(tester);
   }
 
   /// Тяга нижнего края на [pixels] экранных px; возвращает высоты холста после
@@ -141,6 +167,9 @@ void main() {
     double pixels, {
     double step = 10,
   }) async {
+    if (find.byKey(const ValueKey('canvas_edge_handle')).evaluate().isEmpty) {
+      await unlockEdgeResize(tester);
+    }
     final handle = find.byKey(const ValueKey('canvas_edge_handle'));
     expect(handle, findsOneWidget);
     final gesture = await tester.startGesture(tester.getCenter(handle));
@@ -218,6 +247,7 @@ void main() {
   ) async {
     useOwnerWindow(tester);
     await pumpCanvas(tester, buildStack());
+    await unlockEdgeResize(tester);
     final handle = find.byKey(const ValueKey('canvas_edge_handle'));
     final gesture = await tester.startGesture(tester.getCenter(handle));
     await gesture.moveBy(const Offset(0, 10));

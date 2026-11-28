@@ -5,6 +5,8 @@ import 'package:canvas_app/features/editor/logic/stack_canvas_ops.dart';
 import 'package:canvas_app/features/editor/logic/stack_canvas_session.dart';
 import 'package:canvas_app/features/editor/screens/node_content/content_editor_logic.dart';
 import 'package:canvas_app/features/editor/screens/node_content/stack_canvas/stack_canvas_hotkeys.dart';
+import 'package:canvas_app/features/editor/screens/node_content/stack_canvas/stack_canvas_layers_panel.dart';
+import 'package:canvas_app/features/editor/screens/node_content/stack_canvas/stack_canvas_painters.dart';
 import 'package:canvas_app/features/editor/screens/visual_script_editor/expression_editor_screen.dart';
 import 'package:canvas_app/features/editor/widgets/content_add_menu.dart';
 import 'package:canvas_app/features/editor/widgets/editor_ui.dart'
@@ -38,7 +40,7 @@ import 'package:mnd_player/services/font_service.dart';
 import 'package:mnd_player/widgets/content_display_factory.dart'
     show ImageItemWidget;
 import 'package:mnd_player/widgets/items/game_stack_widget.dart'
-    show paintStackChildBox, StackBackgroundFile;
+    show GameStackWidget, paintStackChildBox, StackBackgroundFile;
 import 'package:uuid/uuid.dart';
 import 'package:canvas_app/shared/widgets/adaptive_ui.dart';
 import 'package:canvas_app/core/l10n/l10n.dart';
@@ -55,43 +57,6 @@ import 'package:canvas_app/features/editor/screens/node_content/stack_canvas/sta
 // Документ и выделение — в StackCanvasSession (undo/redo, групповые
 // правки), экрану остаются камера, жесты и отрисовка.
 // ================================================================
-
-/// Живые значения шита свойств. Ползунок, числовое поле и слушатель потери
-/// фокуса пишут в один экземпляр: любое из них обязано показать то, что уже
-/// попало в документ, а не снимок слоя на момент открытия шита.
-class _SheetValues {
-  _SheetValues({
-    required this.opacity,
-    required this.rotation,
-    required this.scale,
-    required this.textSize,
-  });
-
-  double opacity;
-  double rotation;
-  double scale;
-  double textSize;
-
-  double get(String field) => switch (field) {
-    'opacity' => opacity,
-    'rotation' => rotation,
-    'scale' => scale,
-    _ => textSize,
-  };
-
-  void set(String field, double value) {
-    switch (field) {
-      case 'opacity':
-        opacity = value;
-      case 'rotation':
-        rotation = value;
-      case 'scale':
-        scale = value;
-      default:
-        textSize = value;
-    }
-  }
-}
 
 /// Хит-область служебных ручек и длина «ножки» ручки поворота — в координатах
 /// вьюпорта, поэтому не зависят от зума.
@@ -211,12 +176,29 @@ class StackCanvasScreen extends ConsumerStatefulWidget {
   ConsumerState<StackCanvasScreen> createState() => _StackCanvasScreenState();
 }
 
+enum _MobileSubPanel { none, align, nudge }
+
+class _ParentStackFrame {
+  const _ParentStackFrame({
+    required this.session,
+    required this.childId,
+    required this.label,
+    required this.camera,
+  });
+
+  final StackCanvasSession session;
+  final String childId;
+  final String label;
+  final CameraState camera;
+}
+
 class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   // ── Камера ───────────────────────────────────────────────────────
   CameraState _camera = const CameraState();
 
   // ── Документ: дети, высота, фон, выделение, undo/redo ────────────
-  late final StackCanvasSession _session;
+  late StackCanvasSession _session;
+  final List<_ParentStackFrame> _parentTrail = [];
 
   /// Документ последней отправки в автосейв. Сравнение по `identical`:
   /// правки выделения тоже notify'ят сессию, но документ при них тот же.
@@ -439,6 +421,15 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   /// драга и переиспользуется в коммите, иначе превью и модель разойдутся.
   bool _dragKeepAspect = false;
 
+  /// Ось блокировки при перетаскивании за цветные стрелки гизмо (X или Y).
+  Axis? _dragLockedAxis;
+
+  /// Показывать цветные стрелки гизмо (X/Y) на выделенном объекте.
+  bool _showAxisGizmo = true;
+
+  /// Пустые папки слоёв, созданные в панели слоёв до добавления в них слоёв.
+  final List<String> _emptyFolders = <String>[];
+
   /// Тащимые объекты — копии из Alt-драга: тогда итог пишется одним шагом
   /// истории «дубликат», а не двумя («дубликат» + «перемещение»).
   bool _dragIsDuplicate = false;
@@ -470,7 +461,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   StackContentScale _contentScaleOnResize = StackContentScale.keep;
 
   /// Драг направляющей (создание из линейки, перестановка, возврат в линейку).
-  _GuideDrag? _guideDrag;
+  StackGuideDrag? _guideDrag;
 
   /// Точка, где палец коснулся канваса. Направляющую выбирают по ней, а не по
   /// [ScaleStartDetails.localFocalPoint]: жест распознаётся спустя сорок
@@ -539,9 +530,22 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   /// место, а нового hover-события для этого нет.
   String? _hoverId;
 
-  /// Панель слоёв — правая колонка, отъедающая место у канваса (не оверлей:
-  /// иначе она легла бы поверх объектов, которые как раз и хочешь двигать).
+  /// Ручной ресайз холста за край выключен по умолчанию: на телефоне полоса
+  /// захвата на границе часто перехватывает зум/драг и ломает размер стека.
+  bool _canvasEdgeResizeUnlocked = false;
+
+  /// Панель слоёв (слева на десктопе, справа-оверлей/шит на узком экране).
   bool _layersOpen = false;
+
+  /// Правый инспектор Figma (показывается на широких экранах `>= 1080 px`).
+  bool _inspectorOpen = true;
+  int _inspectorTab = 0; // 0: Слой, 1: Действия, 2: Холст
+
+  bool _autoOpenedWidePanels = false;
+
+  /// Мобильная вспомогательная подпанель над нижней док-панелью.
+  _MobileSubPanel _mobileSubPanel = _MobileSubPanel.none;
+  bool _mobileNudgeLarge = false;
 
   /// Буфер канваса: копия живёт в экране, а не в сессии — undo/redo не должен
   /// терять то, что пользователь скопировал, и «копировать» не правит документ.
@@ -587,17 +591,146 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   void dispose() {
     _session.removeListener(_onSessionChanged);
     _session.dispose();
+    for (final frame in _parentTrail) {
+      frame.session.dispose();
+    }
     _focusNode.dispose();
     super.dispose();
+  }
+
+  ContentItem _assembleRootStack() {
+    var current = _session.stack;
+    for (var i = _parentTrail.length - 1; i >= 0; i--) {
+      final frame = _parentTrail[i];
+      final parentChildren = List<ContentItem>.from(
+        frame.session.children,
+      );
+      final idx = parentChildren.indexWhere((c) => c.id == frame.childId);
+      if (idx >= 0) {
+        parentChildren[idx] = current;
+      }
+      current = frame.session.stack.copyWith(children: parentChildren);
+    }
+    return current;
   }
 
   void _onSessionChanged() {
     if (!mounted) return;
     setState(() {});
-    final stack = _session.stack;
-    if (identical(stack, _savedStack)) return;
-    _savedStack = stack;
-    widget.onAutoSave?.call({'item': stack});
+    final rootStack = _assembleRootStack();
+    if (identical(rootStack, _savedStack)) return;
+    _savedStack = rootStack;
+    widget.onAutoSave?.call({'item': rootStack});
+  }
+
+  String _stackTitleOf(ContentItem stack) {
+    final named = stack.layerName?.trim();
+    if (named != null && named.isNotEmpty) return named;
+    return _parentTrail.isEmpty ? tr('Главный стек') : tr('Вложенный стек');
+  }
+
+  void _clearTransientInteraction() {
+    _dragIds = <String>{};
+    _dragMode = null;
+    _dragStartRects = const {};
+    _dragStartPos = null;
+    _dragCurrentPos = null;
+    _dragDelta = Offset.zero;
+    _dragIsDuplicate = false;
+    _dragLockedAxis = null;
+    _groupStartUnion = null;
+    _guideX = const [];
+    _guideY = const [];
+    _measures = const [];
+    _guideDrag = null;
+    _rotateId = null;
+    _rotateCenter = null;
+    _rotateShownDegrees = null;
+    _marqueeStart = null;
+    _marqueeCurrent = null;
+    _hoverId = null;
+    _resetCanvasResize();
+  }
+
+  void _enterNestedStack(ContentItem childStack) {
+    if (childStack.type != 'stack') return;
+    final parentLabel = _stackTitleOf(_session.stack);
+    _session.removeListener(_onSessionChanged);
+    _parentTrail.add(
+      _ParentStackFrame(
+        session: _session,
+        childId: childStack.id,
+        label: parentLabel,
+        camera: _camera,
+      ),
+    );
+    _session = StackCanvasSession(
+      stack: childStack,
+      clock: widget.sessionClock,
+    )..addListener(_onSessionChanged);
+    setState(() {
+      _camera = const CameraState();
+      _clearTransientInteraction();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _fitStackInView();
+    });
+  }
+
+  void _exitToTrailIndex(int targetIndex) {
+    if (targetIndex < 0 || targetIndex >= _parentTrail.length) return;
+    var current = _session.stack;
+    _session.removeListener(_onSessionChanged);
+    _session.dispose();
+    for (var i = _parentTrail.length - 1; i >= targetIndex; i--) {
+      final frame = _parentTrail[i];
+      frame.session.commitChild(
+        frame.childId,
+        (_) => current.copyWith(
+          anchorLeft: frame.session.children
+              .firstWhere((c) => c.id == frame.childId, orElse: () => current)
+              .anchorLeft,
+          anchorTop: frame.session.children
+              .firstWhere((c) => c.id == frame.childId, orElse: () => current)
+              .anchorTop,
+          anchorRight: frame.session.children
+              .firstWhere((c) => c.id == frame.childId, orElse: () => current)
+              .anchorRight,
+          anchorBottom: frame.session.children
+              .firstWhere((c) => c.id == frame.childId, orElse: () => current)
+              .anchorBottom,
+          offsetLeft: frame.session.children
+              .firstWhere((c) => c.id == frame.childId, orElse: () => current)
+              .offsetLeft,
+          offsetTop: frame.session.children
+              .firstWhere((c) => c.id == frame.childId, orElse: () => current)
+              .offsetTop,
+          offsetRight: frame.session.children
+              .firstWhere((c) => c.id == frame.childId, orElse: () => current)
+              .offsetRight,
+          offsetBottom: frame.session.children
+              .firstWhere((c) => c.id == frame.childId, orElse: () => current)
+              .offsetBottom,
+        ),
+        kind: StackEditKind.style,
+        label: tr('вложенный стек'),
+        coalesce: true,
+      );
+      if (i == targetIndex) {
+        _session = frame.session..addListener(_onSessionChanged);
+        _camera = frame.camera;
+      } else {
+        current = frame.session.stack;
+        frame.session.dispose();
+      }
+    }
+    _parentTrail.removeRange(targetIndex, _parentTrail.length);
+    setState(_clearTransientInteraction);
+    final rootStack = _assembleRootStack();
+    if (!identical(rootStack, _savedStack)) {
+      _savedStack = rootStack;
+      widget.onAutoSave?.call({'item': rootStack});
+    }
   }
 
   /// Слой по id в текущем документе. Нужен шитам свойств: они держат снимок
@@ -669,13 +802,13 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
 
   /// Углы бокса ребёнка в координатах оверлея: после масштаба и поворота,
   /// то есть там, где картинка на канвасе, а не там, её модельный rect.
-  _BoxAnchors _anchorsOf(ContentItem child) {
+  StackBoxAnchors _anchorsOf(ContentItem child) {
     final corners = stackChildVisualCorners(
       _displayRect(child),
       rotation: child.rotation,
       scale: child.scale,
     );
-    return _BoxAnchors(
+    return StackBoxAnchors(
       _stackToScreen(corners[0]),
       _stackToScreen(corners[1]),
       _stackToScreen(corners[2]),
@@ -873,741 +1006,48 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   /// иначе набор «1», «12», «120» дал бы три записи истории и три автосейва.
   /// Слайдеры, наоборот, пишутся на каждое движение, но с coalesce — серия
   /// остаётся одним шагом undo.
+  Widget _buildChildPropsEditor(
+    ContentItem child, {
+    VoidCallback? onCloseSheet,
+  }) {
+    return _StackChildPropsView(
+      key: ValueKey('child_props_${child.id}'),
+      child: child,
+      canvasWidth: _canvasWidth,
+      stackHeight: _stackHeight,
+      session: _session,
+      resourceLabel: _resourceLabel,
+      typeLabel: _typeLabel,
+      pickImageResource: _pickImageResource,
+      editResourceExpr: (current) => _editResourceExpr(current: current),
+      commitChildImage: _commitChildImage,
+      commitChildResourceExpr: _commitChildResourceExpr,
+      commitRectPart: _commitRectPart,
+      onMoveToFolder: _moveChildToFolderFlow,
+      onEnterNestedStack: (target) {
+        onCloseSheet?.call();
+        _enterNestedStack(target);
+      },
+    );
+  }
+
   void _openChildPropsSheet(ContentItem child) {
-    final id = child.id;
-    final initial = child.stackChildRect(_canvasWidth, _stackHeight);
-    final controllers = <StackRectPart, TextEditingController>{
-      StackRectPart.x: TextEditingController(text: _num(initial.left)),
-      StackRectPart.y: TextEditingController(text: _num(initial.top)),
-      StackRectPart.w: TextEditingController(text: _num(initial.width)),
-      StackRectPart.h: TextEditingController(text: _num(initial.height)),
-    };
-    // Потеря фокуса — тоже ввод: пользователь мог уйти в соседнее поле без
-    // Enter.
-    final focusNodes = <StackRectPart, FocusNode>{};
-    for (final part in StackRectPart.values) {
-      final controller = controllers[part]!;
-      final node = FocusNode(debugLabel: 'stack_rect_${part.name}');
-      node.addListener(() {
-        if (!node.hasFocus) _commitRectField(id, part, controller);
-      });
-      focusNodes[part] = node;
-    }
-
-    // Живые значения шита: у ползунка, поля и слушателя фокуса должен быть
-    // один источник, иначе набранное в поле исчезнет при первом же движении
-    // слайдера. Единицы — как в документе; в поля выводим целые проценты и
-    // градусы, поэтому стартовое значение округляем тем же правилом: иначе
-    // первый уход из нетронутого поля писал бы шаг «0.3333 → 0.33».
-    final values = _SheetValues(
-      opacity: _pct(child.opacity) / 100.0,
-      rotation: child.rotation.round().toDouble(),
-      scale: _scalePct(child.scale) / 100.0,
-      textSize: (child.textSize ?? 16.0).round().toDouble(),
-    );
-    // Назначается в билдере: до первой сборки перерисовывать нечего.
-    StateSetter? syncSheet;
-
-    // Числовое поле рядом с каждым ползунком: попасть слайдером в 37 % так же
-    // трудно, как мышью в 37 % на линейке. Единицы — те же, что в подписи
-    // (проценты, градусы, пиксели), в документе прозрачность хранится долей.
-    final valueControllers = <String, TextEditingController>{
-      'opacity': TextEditingController(text: _num(_pct(child.opacity))),
-      'rotation': TextEditingController(text: _num(child.rotation)),
-      'scale': TextEditingController(text: _num(_scalePct(child.scale))),
-      if (child.type == 'text')
-        'textSize': TextEditingController(text: _num(child.textSize ?? 16.0)),
-    };
-    final valueNodes = <String, FocusNode>{
-      for (final field in valueControllers.keys)
-        field: FocusNode(debugLabel: 'stack_value_$field'),
-    };
-
-    // Толщина обводки — отдельная пара контроллер+фокус: она вне общего
-    // числового механизма полей, потому что показывается только при выбранном
-    // цвете и пишется не одним числом, а парой с цветом.
-    final outlineWidthController = TextEditingController(
-      text: _num(child.textOutlineWidth ?? kTextOutlineWidthDefault),
-    );
-    final outlineWidthNode = FocusNode(
-      debugLabel: 'stack_text_outline_width',
-    );
-
-    double displayOf(String field, double model) =>
-        (field == 'opacity' || field == 'scale') ? model * 100 : model;
-
-    /// Число из поля → значение документа. Целые и те же единицы, что шагает
-    /// ползунок: «120» в поле прозрачности должно стать 100 %, а не невидимым
-    /// слоем, и в поле после ввода обязано остаться то же, что попало в файл.
-    double modelOf(String field, double raw) => switch (field) {
-      'opacity' => raw.round().clamp(0, 100) / 100.0,
-      'rotation' => raw.round().clamp(-180, 180).toDouble(),
-      'scale' =>
-        raw.round().clamp(kStackScaleMinPercent, kStackScaleMaxPercent) / 100.0,
-      _ => raw.round().clamp(8, 64).toDouble(),
-    };
-
-    void writeStyle(String field, double v, {bool coalesce = false}) {
-      _session.commitChild(
-        id,
-        (c) => switch (field) {
-          'opacity' => c.copyWith(opacity: v),
-          'rotation' => c.copyWith(rotation: v),
-          'scale' => c.copyWith(scale: v),
-          _ => c.copyWith(textSize: v),
-        },
-        kind: StackEditKind.style,
-        label: switch (field) {
-          'opacity' => tr('прозрачность'),
-          'rotation' => tr('поворот'),
-          'scale' => tr('масштаб'),
-          _ => tr('размер шрифта'),
-        },
-        coalesce: coalesce,
-      );
-    }
-
-    /// Живой слой: `child` — снимок на момент открытия шита, а обводку правят
-    /// из него же, поэтому читать надо документ, не снимок.
-    ContentItem liveChild() {
-      for (final c in _children) {
-        if (c.id == id) return c;
-      }
-      return child;
-    }
-
-    /// Обводка текста. Цвет и толщина — одна пара: без цвета контур не рисуется,
-    /// поэтому «убрать» снимает оба поля, а поле толщины показывается только
-    /// когда цвет выбран.
-    void commitOutline({
-      Color? color,
-      double? width,
-      bool clear = false,
-      bool coalesce = false,
-    }) {
-      final label = clear
-          ? tr('обводка убрана')
-          : width == null
-          ? tr('цвет обводки')
-          : tr('толщина обводки');
-      // Белый, если цвета ещё не было: ползунок толщины без контура не имеет
-      // смысла, а автор, который его двинул, именно контур и хочет получить.
-      final nextColor =
-          color ??
-          liveChild().textOutlineColor ??
-          const Color(0xFFFFFFFF);
-      _session.commitChild(
-        id,
-        (c) => clear
-            ? c.copyWith(clearTextOutline: true)
-            : c.copyWith(
-                textOutlineColor: nextColor,
-                textOutlineWidth: width,
-              ),
-        kind: StackEditKind.style,
-        label: label,
-        coalesce: coalesce,
-      );
-      syncSheet?.call(() {});
-    }
-
-    void applyOutlineWidth(double v) {
-      commitOutline(width: v, coalesce: true);
-      if (!outlineWidthNode.hasFocus) {
-        outlineWidthController.text = _num(v);
-      }
-    }
-
-    void commitOutlineWidthField() {
-      // Закрытие шита снимает фокус — не писать в сессию, уже снятую с экрана.
-      if (!mounted) return;
-      final current =
-          liveChild().textOutlineWidth ?? kTextOutlineWidthDefault;
-      final raw = double.tryParse(
-        outlineWidthController.text.replaceAll(',', '.'),
-      );
-      if (raw == null) {
-        outlineWidthController.text = _num(current);
-        return;
-      }
-      final v = raw.round().clamp(1, kTextOutlineWidthMax.round()).toDouble();
-      outlineWidthController.text = _num(v);
-      // То же число, что уже стоит в документе, — не правка: иначе уход из
-      // поля после Enter писал в историю второй, пустой на вид шаг.
-      if (v == current) return;
-      commitOutline(width: v);
-    }
-
-    outlineWidthNode.addListener(() {
-      if (!outlineWidthNode.hasFocus) commitOutlineWidthField();
-    });
-
-    /// Движение ползунка: в документ и в поле. Поле, в котором сейчас печатают,
-    /// не перетираем — иначе набор «1», «12» теряет уже набранное.
-    void applySlider(String field, double v) {
-      values.set(field, v);
-      writeStyle(field, v, coalesce: true);
-      if (!valueNodes[field]!.hasFocus) {
-        valueControllers[field]!.text = _num(displayOf(field, v));
-      }
-    }
-
-    /// Ввод числа тапом по нему: распарсить, записать в документ, оставить в
-    /// поле фактическое значение — округление и clamp без молчаливого отката.
-    void applyField(String field) {
-      // Закрытие шита снимает фокус — не писать в сессию, уже снятую с экрана.
-      if (!mounted) return;
-      final controller = valueControllers[field]!;
-      final raw = double.tryParse(controller.text.replaceAll(',', '.'));
-      if (raw == null) {
-        controller.text = _num(displayOf(field, values.get(field)));
-        return;
-      }
-      final v = modelOf(field, raw);
-      controller.text = _num(displayOf(field, v));
-      // То же число, что уже стоит в документе, — не правка: иначе уход из
-      // поля после Enter писал в историю второй, пустой на вид шаг.
-      if (v == values.get(field)) return;
-      values.set(field, v);
-      writeStyle(field, v);
-      syncSheet?.call(() {});
-    }
-
-    for (final field in valueControllers.keys) {
-      final node = valueNodes[field]!;
-      node.addListener(() {
-        if (!node.hasFocus) applyField(field);
-      });
-    }
-
     showEditorSheet<void>(
       context: context,
-      builder: (ctx) {
-        final scheme = Theme.of(ctx).colorScheme;
-        // Картинка слоя: подпись обновляем на месте, иначе после «сменить»
-        // шит показывал бы старый файл (child — снимок на момент открытия).
-        String? image = child.resourcePath;
-        String expr = child.resourceExpr ?? '';
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            syncSheet = setSheetState;
-            return SingleChildScrollView(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      trf('{p0} · свойства', {'p0': _typeLabel(child.type)}),
-                      style: TextStyle(
-                        color: scheme.onSurface,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      trf('Геометрия в пикселях канваса ({p0} × {p1}) от левого верхнего угла стека.', {'p0': _canvasWidth.round(), 'p1': _stackHeight.round()}),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _numField(
-                            scheme,
-                            label: 'X',
-                            part: StackRectPart.x,
-                            id: id,
-                            controller: controllers[StackRectPart.x]!,
-                            focusNode: focusNodes[StackRectPart.x]!,
-                            sync: setSheetState,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _numField(
-                            scheme,
-                            label: 'Y',
-                            part: StackRectPart.y,
-                            id: id,
-                            controller: controllers[StackRectPart.y]!,
-                            focusNode: focusNodes[StackRectPart.y]!,
-                            sync: setSheetState,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _numField(
-                            scheme,
-                            label: tr('Ширина'),
-                            part: StackRectPart.w,
-                            id: id,
-                            controller: controllers[StackRectPart.w]!,
-                            focusNode: focusNodes[StackRectPart.w]!,
-                            sync: setSheetState,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _numField(
-                            scheme,
-                            label: tr('Высота'),
-                            part: StackRectPart.h,
-                            id: id,
-                            controller: controllers[StackRectPart.h]!,
-                            focusNode: focusNodes[StackRectPart.h]!,
-                            sync: setSheetState,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    // Якоря решают, что слой делает при изменении холста. На
-                    // канвасе их раньше не было вовсе: «прижать к нижнему
-                    // краю» приходилось угадывать перетаскиванием.
-                    Text(
-                      tr('Поведение при ресайзе холста'),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    StackAnchorPresetGrid(
-                      selected: stackAnchorPresetOf(_childById(id) ?? child),
-                      onSelected: (anchors) {
-                        _session.commitChild(
-                          id,
-                          (c) => applyStackAnchorPreset(
-                            c,
-                            anchors: anchors,
-                            width: _canvasWidth,
-                            height: _stackHeight,
-                          ),
-                          kind: StackEditKind.resize,
-                          label: tr('якоря слоя'),
-                        );
-                        setSheetState(() {});
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    if (child.type == 'image') ...[
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  tr('Изображение'),
-                                  style: TextStyle(
-                                    color: scheme.onSurfaceVariant,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                                Text(
-                                  // Без ellipsis: пока у файла нет имени из
-                                  // библиотеки, остаётся uuid-хвост, и с
-                                  // обрезанным хвостом кадр не отличить от
-                                  // соседнего.
-                                  _resourceLabel(image) ?? tr('не выбрано'),
-                                  style: TextStyle(color: scheme.onSurface),
-                                ),
-                              ],
-                            ),
-                          ),
-                          TextButton.icon(
-                            icon: const Icon(
-                              Icons.swap_horiz_rounded,
-                              size: 18,
-                            ),
-                            label: Text(tr('Сменить')),
-                            onPressed: () async {
-                              final path = await _pickImageResource();
-                              if (path == null) return;
-                              _commitChildImage(id, path);
-                              if (ctx.mounted) {
-                                setSheetState(() => image = path);
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      // Источник слоя может считать формула: скрипт меняет
-                      // картинку одним присваиванием, без второго слоя.
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  tr('Формула источника'),
-                                  style: TextStyle(
-                                    color: scheme.onSurfaceVariant,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                                Text(
-                                  expr.isEmpty
-                                      ? tr('не задана — показываем файл выше')
-                                      : expr,
-                                  style: TextStyle(color: scheme.onSurface),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (expr.isNotEmpty)
-                            IconButton(
-                              icon: const Icon(Icons.link_off, size: 18),
-                              tooltip: tr('Снять'),
-                              onPressed: () {
-                                _commitChildResourceExpr(id, null);
-                                if (ctx.mounted) setSheetState(() => expr = '');
-                              },
-                            ),
-                          TextButton.icon(
-                            icon: const Icon(Icons.functions, size: 18),
-                            label: Text(tr('Формула')),
-                            onPressed: () async {
-                              final edited = await _editResourceExpr(
-                                current: expr,
-                              );
-                              // null — отмена, пустая строка — формула снята.
-                              if (edited == null) return;
-                              _commitChildResourceExpr(
-                                id,
-                                edited.isEmpty ? null : edited,
-                              );
-                              if (ctx.mounted) {
-                                setSheetState(() => expr = edited);
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                    ],
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Slider(
-                            value: values.opacity.clamp(0.0, 1.0),
-                            min: 0,
-                            max: 1,
-                            divisions: 100,
-                            onChanged: (v) =>
-                                setSheetState(() => applySlider('opacity', v)),
-                          ),
-                        ),
-                        SizedBox(
-                          width: 116,
-                          child: _labeledNumField(
-                            scheme,
-                            label: tr('Прозрачность, %'),
-                            controller: valueControllers['opacity']!,
-                            focusNode: valueNodes['opacity']!,
-                            onCommit: () => applyField('opacity'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Slider(
-                            value: values.rotation.clamp(-180.0, 180.0),
-                            min: -180,
-                            max: 180,
-                            divisions: 360,
-                            onChanged: (v) =>
-                                setSheetState(() => applySlider('rotation', v)),
-                          ),
-                        ),
-                        SizedBox(
-                          width: 116,
-                          child: _labeledNumField(
-                            scheme,
-                            label: tr('Поворот, °'),
-                            controller: valueControllers['rotation']!,
-                            focusNode: valueNodes['rotation']!,
-                            onCommit: () => applyField('rotation'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      tr('Поворот вокруг центра бокса и только на отрисовку: рамка, хит-тест и выравнивание считают объект ось-выровненным.'),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Slider(
-                            value: values.scale.clamp(
-                              kStackScaleMinPercent / 100.0,
-                              kStackScaleMaxPercent / 100.0,
-                            ),
-                            min: kStackScaleMinPercent / 100.0,
-                            max: kStackScaleMaxPercent / 100.0,
-                            divisions:
-                                kStackScaleMaxPercent - kStackScaleMinPercent,
-                            onChanged: (v) =>
-                                setSheetState(() => applySlider('scale', v)),
-                          ),
-                        ),
-                        SizedBox(
-                          width: 116,
-                          child: _labeledNumField(
-                            scheme,
-                            label: tr('Масштаб, %'),
-                            controller: valueControllers['scale']!,
-                            focusNode: valueNodes['scale']!,
-                            onCommit: () => applyField('scale'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      tr('Масштаб вокруг центра бокса. Нужен кнопке и тексту: они рисуются своим размером, и рамка их не растягивает. Картинка растянется рамкой, а масштаб добавит сверху.'),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                    // Только у текста: движок рисует остальное не шрифтом.
-                    if (child.type == 'text') ...[
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Slider(
-                              value: values.textSize.clamp(8.0, 64.0),
-                              min: 8,
-                              max: 64,
-                              divisions: 56,
-                              onChanged: (v) => setSheetState(
-                                () => applySlider('textSize', v),
-                              ),
-                            ),
-                          ),
-                          SizedBox(
-                            width: 116,
-                            child: _labeledNumField(
-                              scheme,
-                              label: tr('Размер, px'),
-                              controller: valueControllers['textSize']!,
-                              focusNode: valueNodes['textSize']!,
-                              onCommit: () => applyField('textSize'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              tr('Обводка'),
-                              style: TextStyle(
-                                color: scheme.onSurfaceVariant,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                          if (liveChild().textOutlineColor != null)
-                            TextButton(
-                              key: const ValueKey('stack_outline_clear'),
-                              onPressed: () => commitOutline(clear: true),
-                              child: Text(tr('убрать')),
-                            ),
-                          InkWell(
-                            key: const ValueKey('stack_outline_swatch'),
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () async {
-                              final picked = await showColorPickerDialog(
-                                context: ctx,
-                                initialColor: liveChild().textOutlineColor,
-                              );
-                              if (picked == null || !mounted) return;
-                              commitOutline(color: picked);
-                            },
-                            child: Container(
-                              width: 44,
-                              height: 32,
-                              decoration: BoxDecoration(
-                                color:
-                                    liveChild().textOutlineColor ??
-                                    Colors.transparent,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: scheme.outline),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (liveChild().textOutlineColor != null)
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Slider(
-                                value:
-                                    (liveChild().textOutlineWidth ??
-                                            kTextOutlineWidthDefault)
-                                        .clamp(1.0, kTextOutlineWidthMax),
-                                min: 1,
-                                max: kTextOutlineWidthMax,
-                                divisions: kTextOutlineWidthMax.round() - 1,
-                                onChanged: (v) =>
-                                    setSheetState(() => applyOutlineWidth(v)),
-                              ),
-                            ),
-                            SizedBox(
-                              width: 116,
-                              child: _labeledNumField(
-                                scheme,
-                                label: tr('Толщина, px'),
-                                controller: outlineWidthController,
-                                focusNode: outlineWidthNode,
-                                onCommit: commitOutlineWidthField,
-                              ),
-                            ),
-                          ],
-                        ),
-                      Text(
-                        tr('Контур рисуется под буквами: цвет текста и теги [color=#…] остаются как были, обводка видна только по краям глифов.'),
-                        style: TextStyle(
-                          color: scheme.onSurfaceVariant,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+      builder: (ctx) => AnimatedBuilder(
+        animation: _session,
+        builder: (ctx, _) {
+          final live = _childById(child.id) ?? child;
+          return SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+              child: _buildChildPropsEditor(
+                live,
+                onCloseSheet: () => Navigator.pop(ctx),
               ),
-            );
-          },
-        );
-      },
-    ).whenComplete(() {
-      for (final c in controllers.values) {
-        c.dispose();
-      }
-      for (final n in focusNodes.values) {
-        n.dispose();
-      }
-      for (final c in valueControllers.values) {
-        c.dispose();
-      }
-      for (final n in valueNodes.values) {
-        n.dispose();
-      }
-      outlineWidthController.dispose();
-      outlineWidthNode.dispose();
-    });
-  }
-
-  static String _num(double v) => v.round().toString();
-
-  /// Прозрачность в документе — доля, а показываются и вводятся целые
-  /// проценты: шаг квантования один для поля, ползунка и значения в файле.
-  static double _pct(double v) =>
-      (v * 100).round().toDouble().clamp(0.0, 100.0);
-
-  /// Масштаб в тех же целых процентах, что и поле: `_pct` для него не годится,
-  /// потому что жмёт верх до 100 %, а слой увеличивают и до 400 %.
-  static double _scalePct(double v) => (v * 100).round().toDouble().clamp(
-    kStackScaleMinPercent.toDouble(),
-    kStackScaleMaxPercent.toDouble(),
-  );
-
-  /// Ввод одного поля инспектора: распарсить, записать в документ, вернуть в
-  /// поле фактическое значение (округление и clamp без молчаливого отката).
-  void _commitRectField(
-    String id,
-    StackRectPart part,
-    TextEditingController controller,
-  ) {
-    // Закрытие шита снимает фокус — не писать в сессию, уже снятую с экрана.
-    if (!mounted) return;
-    final value = double.tryParse(controller.text.replaceAll(',', '.'));
-    if (value != null) _commitRectPart(id, part, value);
-    _syncRectField(id, part, controller);
-  }
-
-  Widget _numField(
-    ColorScheme scheme, {
-    required String label,
-    required StackRectPart part,
-    required String id,
-    required TextEditingController controller,
-    required FocusNode focusNode,
-    required StateSetter sync,
-  }) {
-    return _labeledNumField(
-      scheme,
-      label: label,
-      controller: controller,
-      focusNode: focusNode,
-      onCommit: () {
-        _commitRectField(id, part, controller);
-        sync(() {});
-      },
-    );
-  }
-
-  /// Числовое поле с подписью: коммит по Enter и по потере фокуса. Значение
-  /// всегда перечитывается из контроллера — источник правды один, и после
-  /// clamp в поле оказывается то, что реально попало в документ.
-  Widget _labeledNumField(
-    ColorScheme scheme, {
-    required String label,
-    required TextEditingController controller,
-    required FocusNode focusNode,
-    required VoidCallback onCommit,
-  }) {
-    return SizedBox(
-      height: 56,
-      child: TextField(
-        controller: controller,
-        focusNode: focusNode,
-        textAlign: TextAlign.end,
-        keyboardType: const TextInputType.numberWithOptions(
-          signed: true,
-          decimal: true,
-        ),
-        textInputAction: TextInputAction.done,
-        inputFormatters: [
-          FilteringTextInputFormatter.allow(RegExp(r'[0-9.,\-]')),
-        ],
-        style: TextStyle(color: scheme.onSurface, fontSize: 14),
-        onSubmitted: (_) => onCommit(),
-        decoration: InputDecoration(
-          isDense: true,
-          labelText: label,
-          labelStyle: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(color: scheme.outlineVariant),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(color: scheme.primary),
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -1640,596 +1080,99 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
     );
   }
 
-  /// Показать после коммита настоящее значение: поле «120.4» округлится до
-  /// 120, а залезший за clamp размер — до фактического.
-  void _syncRectField(
-    String id,
-    StackRectPart part,
-    TextEditingController controller,
-  ) {
-    final index = _session.indexOf(id);
-    if (index == null) return;
-    final rect = _session.children[index].stackChildRect(
-      _canvasWidth,
-      _stackHeight,
-    );
-    controller.text = _num(switch (part) {
-      StackRectPart.x => rect.left,
-      StackRectPart.y => rect.top,
-      StackRectPart.w => rect.width,
-      StackRectPart.h => rect.height,
-    });
-  }
-
   // ── Свойства стека ───────────────────────────────────────────────
+
+  Widget _buildStackDocPropsEditor() {
+    return _StackDocPropsView(
+      session: _session,
+      canvasWidth: _canvasWidth,
+      stackHeight: _stackHeight,
+      contentScaleOnResize: _contentScaleOnResize,
+      onContentScaleChanged: (mode) =>
+          setState(() => _contentScaleOnResize = mode),
+      stackRadiusExpr: _stackRadiusExpr,
+      commitStackRadiusExpr: _commitStackRadiusExpr,
+      editNumericExpr: (current, title) =>
+          _editNumericExpr(current: current, title: title),
+      pickImageResource: _pickImageResource,
+      resourceLabel: _resourceLabel,
+      gridVisible: _gridVisible,
+      onGridVisibleChanged: (v) => setState(() => _gridVisible = v),
+      gridStep: _gridStep,
+      onGridStepChanged: (step) => setState(() => _gridStep = step),
+      guidesVisible: _guidesVisible,
+      onGuidesVisibleChanged: (v) => setState(() => _guidesVisible = v),
+      showOutsideCanvas: _showOutsideCanvas,
+      onShowOutsideCanvasChanged: (v) =>
+          setState(() => _showOutsideCanvas = v),
+      canvasEdgeResizeUnlocked: _canvasEdgeResizeUnlocked,
+      onCanvasEdgeResizeUnlockedChanged: (v) =>
+          setState(() => _canvasEdgeResizeUnlocked = v),
+    );
+  }
 
   /// Документные свойства: ширина и высота холста, скругление и фон.
   /// Правятся прямо на канвасе, чтобы не уходить из визуальной вёрстки.
   void _openStackPropsSheet() {
-    final widthCtl = TextEditingController(text: _num(_canvasWidth));
-    final heightCtl = TextEditingController(text: _num(_stackHeight));
-    final radiusCtl = TextEditingController(
-      text: _stackItem.borderRadius == null
-          ? ''
-          : _num(_stackItem.borderRadius!),
-    );
-    final widthFocus = FocusNode(debugLabel: 'stack_width');
-    final heightFocus = FocusNode(debugLabel: 'stack_height');
-    final radiusFocus = FocusNode(debugLabel: 'stack_radius');
-
-    void commitWidth() {
-      // Потеря фокуса при закрытии шита тоже приходит сюда — после unmount
-      // писать в сессию уже нельзя.
-      if (!mounted) return;
-      final v = double.tryParse(widthCtl.text.replaceAll(',', '.'));
-      if (v != null) {
-        _session.setStackWidth(v, scaleContent: _contentScaleOnResize);
-      }
-      widthCtl.text = _num(_session.stackWidth);
-    }
-
-    void commitHeight() {
-      // Потеря фокуса при закрытии шита тоже приходит сюда — после unmount
-      // писать в сессию уже нельзя.
-      if (!mounted) return;
-      final v = double.tryParse(heightCtl.text.replaceAll(',', '.'));
-      if (v != null) {
-        _session.setStackHeight(v, scaleContent: _contentScaleOnResize);
-      }
-      heightCtl.text = _num(_session.stackHeight);
-    }
-
-    void commitRadius() {
-      if (!mounted) return;
-      final raw = double.tryParse(radiusCtl.text.replaceAll(',', '.'));
-      final current = _session.stack.borderRadius;
-      final stack = _session.stack;
-      if (raw == null) {
-        if (current != null) {
-          _session.commit(
-            stack.copyWith(clearBorderRadius: true),
-            kind: StackEditKind.style,
-            label: tr('скругление стека'),
-          );
-        }
-      } else if (raw.round() != (current ?? 0).round()) {
-        _session.commit(
-          stack.copyWith(borderRadius: raw.clamp(0.0, 200.0)),
-          kind: StackEditKind.style,
-          label: tr('скругление стека'),
-        );
-      }
-      radiusCtl.text = _session.stack.borderRadius == null
-          ? ''
-          : _num(_session.stack.borderRadius!);
-    }
-
-    // Слушатели заводятся один раз на открытие шита: внутри builder они бы
-    // копировались на каждую перерисовку и коммитили по нескольку раз.
-    widthFocus.addListener(() {
-      if (!widthFocus.hasFocus) commitWidth();
-    });
-    heightFocus.addListener(() {
-      if (!heightFocus.hasFocus) commitHeight();
-    });
-    radiusFocus.addListener(() {
-      if (!radiusFocus.hasFocus) commitRadius();
-    });
-
     showEditorSheet<void>(
       context: context,
-      builder: (ctx) {
-        final scheme = Theme.of(ctx).colorScheme;
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) => SingleChildScrollView(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    tr('Стек · холст и фон'),
-                    style: TextStyle(
-                      color: scheme.onSurface,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  Text(
-                    tr('Размеры — в пикселях холста, а не экрана: на узком телефоне стек ужимается целиком, пропорции сохраняются. Слои при новом размере можно пересчитать или оставить как лежали — выбор ниже.'),
-                    style: TextStyle(
-                      color: scheme.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  // Справка и примеры рамок: без неё половина параметров
-                  // читается как набор цифр, а «Ш/В» в 761 пугает больше, чем
-                  // объясняет.
-                  StackHelpPanel(
-                    stack: _session.stack,
-                    viewport: StackPinBoxEditor.viewportOf(ctx),
-                    onApply: (next) {
-                      _session.commit(
-                        next,
-                        kind: StackEditKind.style,
-                        label: tr('пример рамки'),
-                      );
-                      setSheetState(() {});
-                    },
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _labeledNumField(
-                          scheme,
-                          label: tr('Ширина холста'),
-                          controller: widthCtl,
-                          focusNode: widthFocus,
-                          onCommit: commitWidth,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _labeledNumField(
-                          scheme,
-                          label: tr('Высота холста'),
-                          controller: heightCtl,
-                          focusNode: heightFocus,
-                          onCommit: commitHeight,
-                        ),
-                      ),
-                    ],
-                  ),
-                  // Один и тот же запрос «сделай 400» значит либо «подогнать
-                  // рамку», либо «уменьшить макет». Угадывать нечем — выбирает
-                  // автор, выбор живёт в этой сессии редактора.
-                  Text(
-                    tr('Слои при новом размере'),
-                    style: TextStyle(color: scheme.onSurface, fontSize: 14),
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final mode in StackContentScale.values)
-                        ChoiceChip(
-                          key: ValueKey('sheet_content_scale_${mode.name}'),
-                          label: Text(kStackContentScaleLabels[mode]!),
-                          selected: _contentScaleOnResize == mode,
-                          onSelected: (_) {
-                            setState(() => _contentScaleOnResize = mode);
-                            setSheetState(() {});
-                          },
-                        ),
-                    ],
-                  ),
-                  Text(
-                    kStackContentScaleHints[_contentScaleOnResize]!,
-                    style: TextStyle(
-                      color: scheme.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _labeledNumField(
-                          scheme,
-                          label: tr('Скругление'),
-                          controller: radiusCtl,
-                          focusNode: radiusFocus,
-                          onCommit: commitRadius,
-                        ),
-                      ),
-                    ],
-                  ),
-                  // Число выше остаётся запасным значением и превью: в игре
-                  // скругление может считать движок.
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          _stackRadiusExpr.isEmpty
-                              ? tr('Формула скругления: не задана — используем число выше')
-                              : trf('Формула скругления: {_stackRadiusExpr}', {'_stackRadiusExpr': _stackRadiusExpr}),
-                          style: TextStyle(
-                            color: scheme.onSurfaceVariant,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                      if (_stackRadiusExpr.isNotEmpty)
-                        IconButton(
-                          icon: const Icon(Icons.close, size: 18),
-                          tooltip: tr('Снять формулу'),
-                          onPressed: () {
-                            _commitStackRadiusExpr(null);
-                            setSheetState(() {});
-                          },
-                        ),
-                      TextButton.icon(
-                        icon: const Icon(Icons.functions, size: 18),
-                        label: Text(tr('Формула')),
-                        onPressed: () async {
-                          final edited = await _editNumericExpr(
-                            current: _stackRadiusExpr,
-                            title: tr('Формула скругления'),
-                          );
-                          // null — отмена, пустая строка — формула снята.
-                          if (edited == null || !mounted) return;
-                          _commitStackRadiusExpr(
-                            edited.isEmpty ? null : edited,
-                          );
-                          setSheetState(() {});
-                        },
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          tr('Фон стека'),
-                          style: TextStyle(
-                            color: scheme.onSurface,
-                            fontSize: 14,
-                          ),
-                        ),
-                      ),
-                      if (_session.stack.backgroundColor != null)
-                        TextButton(
-                          onPressed: () {
-                            _session.commit(
-                              _session.stack.copyWith(
-                                clearBackgroundColor: true,
-                              ),
-                              kind: StackEditKind.style,
-                              label: tr('фон стека'),
-                            );
-                            setSheetState(() {});
-                          },
-                          child: Text(tr('убрать')),
-                        ),
-                      InkWell(
-                        onTap: () async {
-                          final picked = await showColorPickerDialog(
-                            context: ctx,
-                            initialColor: _session.stack.backgroundColor,
-                          );
-                          if (picked == null || !mounted) return;
-                          _session.commit(
-                            _session.stack.copyWith(backgroundColor: picked),
-                            kind: StackEditKind.style,
-                            label: tr('фон стека'),
-                          );
-                          setSheetState(() {});
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          width: 44,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            color:
-                                _session.stack.backgroundColor ??
-                                Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: scheme.outline),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  // Картинка-фон: фото за слоями или текстура-мозаика. Цвет
-                  // выше остаётся подложкой — у «вписать» и «мозаика» всегда
-                  // есть незакрытые места.
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          tr('Фон картинкой'),
-                          style: TextStyle(
-                            color: scheme.onSurface,
-                            fontSize: 14,
-                          ),
-                        ),
-                      ),
-                      if (_session.stack.hasStackBackgroundImage)
-                        TextButton(
-                          onPressed: () {
-                            _session.commit(
-                              _session.stack.copyWith(
-                                clearStackBackground: true,
-                              ),
-                              kind: StackEditKind.style,
-                              label: tr('фон стека'),
-                            );
-                            setSheetState(() {});
-                          },
-                          child: Text(tr('убрать')),
-                        ),
-                      TextButton.icon(
-                        key: const ValueKey('stack_background_pick'),
-                        onPressed: () async {
-                          final path = await _pickImageResource();
-                          if (path == null || !mounted) return;
-                          _session.commit(
-                            _session.stack.copyWith(stackBackgroundPath: path),
-                            kind: StackEditKind.style,
-                            label: tr('фон стека'),
-                          );
-                          setSheetState(() {});
-                        },
-                        icon: const Icon(Icons.image_rounded, size: 18),
-                        label: Text(
-                          _session.stack.hasStackBackgroundImage
-                              ? tr('сменить')
-                              : tr('выбрать'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_session.stack.hasStackBackgroundImage) ...[
-                    Text(
-                      _resourceLabel(_session.stack.stackBackgroundPath) ??
-                          _session.stack.stackBackgroundPath!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                    Wrap(
-                      spacing: 4,
-                      children: [
-                        for (final fit in kStackBackgroundFitValues)
-                          ChoiceChip(
-                            key: ValueKey('stack_background_fit_$fit'),
-                            label: Text(stackBackgroundFitLabels[fit] ?? fit),
-                            selected: _session.stack.stackBackgroundFit == fit,
-                            onSelected: (_) {
-                              _session.commit(
-                                _session.stack.copyWith(
-                                  stackBackgroundFit: fit,
-                                ),
-                                kind: StackEditKind.style,
-                                label: tr('фон стека'),
-                              );
-                              setSheetState(() {});
-                            },
-                          ),
-                      ],
-                    ),
-                    Text(
-                      tr('«Мозаика» повторяет картинку в её пикселях — режим для текстур и паттернов.'),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  // Закрепление: стек уходит из потока контента в слой над
-                  // прокруткой ноды — фиксированная панель или окно.
-                  Text(
-                    tr('Позиция на экране'),
-                    style: TextStyle(color: scheme.onSurface, fontSize: 14),
-                  ),
-                  const SizedBox(height: 4),
-                  StackPinSelector(
-                    value: _session.stack.stackPin,
-                    onChanged: (pin) {
-                      final current = _session.stack.stackPin;
-                      if (pin == current) return;
-                      // Пресет — это про якоря ярлыка, поэтому авторскую рамку
-                      // при смене края надо снести: иначе панель осталась бы
-                      // там, где её поставил редактор рамки, а не у края.
-                      // Снятие пина рамку трогать не должно: случайное «в
-                      // поток» не стоит как потеря раскладки окна.
-                      final next = pin == null
-                          ? _session.stack.copyWith(clearStackPin: true)
-                          : _session.stack.copyWith(
-                              stackPin: pin,
-                              clearStackPinBox: pin != 'custom',
-                            );
-                      _session.commit(
-                        next,
-                        kind: StackEditKind.style,
-                        label: tr('закрепление стека'),
-                      );
-                      setSheetState(() {});
-                    },
-                  ),
-                  Text(
-                    _session.stack.stackPin == null
-                        ? tr('Скроллится вместе с контентом ноды.')
-                        : trf('Закреплён поверх прокрутки: {p0}.', {'p0': StackPinSelector.label(_session.stack.stackPin)}),
-                    style: TextStyle(
-                      color: scheme.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                  if (_session.stack.stackPin != null) ...[
-                    const SizedBox(height: 8),
-                    StackPinBoxEditor(
-                      stack: _session.stack,
-                      viewport: StackPinBoxEditor.viewportOf(ctx),
-                      onChanged: (next) {
-                        _session.commit(
-                          next,
-                          kind: StackEditKind.style,
-                          label: tr('рамка закрепления'),
-                        );
-                        setSheetState(() {});
-                      },
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    key: const ValueKey('sheet_round_images_switch'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    value: _session.stack.childImageRoundedCorners ?? true,
-                    onChanged: (v) {
-                      _session.commit(
-                        _session.stack.copyWith(childImageRoundedCorners: v),
-                        kind: StackEditKind.style,
-                        label: tr('скругление картинок'),
-                      );
-                      setSheetState(() {});
-                    },
-                    title: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            tr('Скруглять картинки'),
-                            style: TextStyle(
-                              color: scheme.onSurface,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ),
-                        if (_session.stack.childImageRoundedCorners != null)
-                          TextButton(
-                            onPressed: () {
-                              _session.commit(
-                                _session.stack.copyWith(
-                                  clearChildImageRoundedCorners: true,
-                                ),
-                                kind: StackEditKind.style,
-                                label: tr('скругление картинок'),
-                              );
-                              setSheetState(() {});
-                            },
-                            child: Text(tr('как у ноды')),
-                          ),
-                      ],
-                    ),
-                    subtitle: Text(
-                      tr('Отдельно про картинки внутри стека; ряды и колонки настраиваются так же'),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  SwitchListTile(
-                    key: const ValueKey('sheet_grid_switch'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    value: _gridVisible,
-                    onChanged: (v) {
-                      setState(() => _gridVisible = v);
-                      setSheetState(() {});
-                    },
-                    title: Text(
-                      tr('Сетка'),
-                      style: TextStyle(color: scheme.onSurface, fontSize: 14),
-                    ),
-                    subtitle: Text(
-                      tr('Объекты прилипают к линиям сетки'),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  if (_gridVisible)
-                    Row(
-                      children: [
-                        for (final step in kStackGridSteps)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              label: Text('${step.round()} px'),
-                              selected: _gridStep == step,
-                              onSelected: (_) {
-                                setState(() => _gridStep = step);
-                                setSheetState(() {});
-                              },
-                            ),
-                          ),
-                      ],
-                    ),
-                  SwitchListTile(
-                    key: const ValueKey('sheet_guides_switch'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    value: _guidesVisible,
-                    onChanged: (v) {
-                      setState(() => _guidesVisible = v);
-                      setSheetState(() {});
-                    },
-                    title: Text(
-                      tr('Направляющие'),
-                      style: TextStyle(color: scheme.onSurface, fontSize: 14),
-                    ),
-                    subtitle: Text(
-                      tr('Линейки по краям холста; линию тянуть из линейки, обратно в неё — удалить'),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  SwitchListTile(
-                    key: const ValueKey('sheet_outside_switch'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    value: _showOutsideCanvas,
-                    onChanged: (v) {
-                      setState(() => _showOutsideCanvas = v);
-                      setSheetState(() {});
-                    },
-                    title: Text(
-                      tr('Слои за краем холста'),
-                      style: TextStyle(color: scheme.onSurface, fontSize: 14),
-                    ),
-                    subtitle: Text(
-                      tr('Игроку видно только то, что внутри рамки. С выключенным показом вылезший слой — пунктир, с включённым — та же картинка снаружи холста'),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                ],
+      builder: (ctx) => AnimatedBuilder(
+        animation: _session,
+        builder: (ctx, _) => StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+                child: _StackDocPropsView(
+                  session: _session,
+                  canvasWidth: _canvasWidth,
+                  stackHeight: _stackHeight,
+                  contentScaleOnResize: _contentScaleOnResize,
+                  onContentScaleChanged: (mode) {
+                    setState(() => _contentScaleOnResize = mode);
+                    setSheetState(() {});
+                  },
+                  stackRadiusExpr: _stackRadiusExpr,
+                  commitStackRadiusExpr: (expr) {
+                    _commitStackRadiusExpr(expr);
+                    setSheetState(() {});
+                  },
+                  editNumericExpr: (current, title) =>
+                      _editNumericExpr(current: current, title: title),
+                  pickImageResource: _pickImageResource,
+                  resourceLabel: _resourceLabel,
+                  gridVisible: _gridVisible,
+                  onGridVisibleChanged: (v) {
+                    setState(() => _gridVisible = v);
+                    setSheetState(() {});
+                  },
+                  gridStep: _gridStep,
+                  onGridStepChanged: (step) {
+                    setState(() => _gridStep = step);
+                    setSheetState(() {});
+                  },
+                  guidesVisible: _guidesVisible,
+                  onGuidesVisibleChanged: (v) {
+                    setState(() => _guidesVisible = v);
+                    setSheetState(() {});
+                  },
+                  showOutsideCanvas: _showOutsideCanvas,
+                  onShowOutsideCanvasChanged: (v) {
+                    setState(() => _showOutsideCanvas = v);
+                    setSheetState(() {});
+                  },
+                  canvasEdgeResizeUnlocked: _canvasEdgeResizeUnlocked,
+                  onCanvasEdgeResizeUnlockedChanged: (v) {
+                    setState(() => _canvasEdgeResizeUnlocked = v);
+                    setSheetState(() {});
+                  },
+                ),
               ),
-            ),
-          ),
-        );
-      },
-    ).whenComplete(() {
-      widthCtl.dispose();
-      heightCtl.dispose();
-      radiusCtl.dispose();
-      widthFocus.dispose();
-      heightFocus.dispose();
-      radiusFocus.dispose();
-    });
+            );
+          },
+        ),
+      ),
+    );
   }
 
   void _startDrag(
@@ -2237,6 +1180,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
     Offset startStackPos,
     StackChildDragMode mode, {
     bool duplicate = false,
+    Axis? lockAxis,
   }) {
     if (mode == StackChildDragMode.move) {
       _applyClickSelection(child);
@@ -2258,6 +1202,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       _dragIds = ids;
       _dragMode = mode;
       _dragIsDuplicate = copies.isNotEmpty;
+      _dragLockedAxis = lockAxis;
       _dragStartRects = {
         for (final c in _children)
           if (ids.contains(c.id))
@@ -2292,6 +1237,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       _dragIds = Set.of(ids);
       _dragMode = mode;
       _dragIsDuplicate = false;
+      _dragLockedAxis = null;
       _groupStartUnion = union;
       _dragStartRects = {
         for (final c in _children)
@@ -2369,7 +1315,12 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
     final start = _dragStartPos;
     final current = _dragCurrentPos;
     if (start == null || current == null) return;
-    final raw = current - start;
+    final rawDelta = current - start;
+    final raw = switch (_dragLockedAxis) {
+      Axis.horizontal => Offset(rawDelta.dx, 0),
+      Axis.vertical => Offset(0, rawDelta.dy),
+      null => rawDelta,
+    };
     _dragKeepAspect =
         _dragMode?.isCorner == true && HardwareKeyboard.instance.isShiftPressed;
     if (_dragMode == StackChildDragMode.move) {
@@ -2406,11 +1357,19 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
               guidesX: _snapGuidesX,
               guidesY: _snapGuidesY,
             );
-      final lockAxis = HardwareKeyboard.instance.isShiftPressed;
-      final delta = constrainToAxis(snap.delta, locked: lockAxis);
+      final lockShift = HardwareKeyboard.instance.isShiftPressed;
+      final delta = switch (_dragLockedAxis) {
+        Axis.horizontal => Offset(snap.delta.dx, 0),
+        Axis.vertical => Offset(0, snap.delta.dy),
+        null => constrainToAxis(snap.delta, locked: lockShift),
+      };
       // Поперёк оси блокировки подсказок не показываем: рисовать прилипание,
       // которое только что вырезали, — значит врать про итог жеста.
-      final alongX = !lockAxis ? null : delta.dx.abs() >= delta.dy.abs();
+      final bool? alongX = switch (_dragLockedAxis) {
+        Axis.horizontal => true,
+        Axis.vertical => false,
+        null => !lockShift ? null : delta.dx.abs() >= delta.dy.abs(),
+      };
       _dragDelta = delta;
       _guideX = alongX == false ? const [] : snap.verticalGuides;
       _guideY = alongX == true ? const [] : snap.horizontalGuides;
@@ -2699,6 +1658,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   /// фрейма в Figma. Левый и верхний не тянут: от них холст растёт, как и в
   /// плеере, поэтому свободных сторон у него ровно две.
   List<Widget> _buildCanvasEdgeHandle(ColorScheme scheme) {
+    if (!_canvasEdgeResizeUnlocked) return const [];
     final screen = _canvasScreenRect;
     const hit = kStackHandleHit;
     // Хит-зона лежит на кромке пополам. Когда холст вписан в окно, его край
@@ -2867,18 +1827,58 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   /// Разметка края холста. Слои ниже объектных ручек и линеек: они важнее
   /// служебной графики, а сам холст под оверлеем не клипается — оверлей
   /// рисуется в координатах экрана.
-  Widget _buildCanvasFrame() {
+  Widget _buildCanvasFrame(ColorScheme scheme) {
+    final screen = _canvasScreenRect;
+    final label = _stackTitleOf(_stackItem);
+    final sizeText = '${_canvasWidth.round()}×${_stackHeight.round()}';
     return Positioned.fill(
       key: const ValueKey('canvas_cut_overlay'),
       child: IgnorePointer(
-        child: CustomPaint(
-          painter: _StackCutPainter(
-            canvasRect: _canvasScreenRect,
-            // Пунктир-призрак — замена невидимому слою. Когда слой видно
-            // настоящим, подсказка рисовала бы второй контур поверх него.
-            overhang: _showOutsideCanvas ? const [] : _overhangingScreenRects(),
-            edge: kStackCutColor,
-          ),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: StackCutPainter(
+                  canvasRect: screen,
+                  overhang: _showOutsideCanvas
+                      ? const []
+                      : _overhangingScreenRects(),
+                  borderColor: _canvasEdgeResizeUnlocked
+                      ? kStackCutColor
+                      : scheme.primary.withValues(alpha: 0.55),
+                  overhangColor: kStackCutColor,
+                ),
+              ),
+            ),
+            if (!screen.isEmpty)
+              Positioned(
+                left: screen.left,
+                top: math.max(2, screen.top - 20),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '# $label · $sizeText',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: _canvasEdgeResizeUnlocked
+                            ? kStackCutColor
+                            : scheme.primary.withValues(alpha: 0.85),
+                      ),
+                    ),
+                    if (!_canvasEdgeResizeUnlocked) ...[
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.lock_outline_rounded,
+                        size: 11,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -2910,7 +1910,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
     final stack = _screenToStack(pointer);
     final zoom = _fittedScale * _camera.scale;
     setState(() {
-      _guideDrag = _GuideDrag(
+      _guideDrag = StackGuideDrag(
         vertical: vertical,
         from: from,
         // При перестановке стартуем от самой линии: иначе она дёргается на
@@ -2921,7 +1921,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
     });
   }
 
-  void _updateGuideDrag(_GuideDrag drag, Offset deltaScreen) {
+  void _updateGuideDrag(StackGuideDrag drag, Offset deltaScreen) {
     final zoom = _fittedScale * _camera.scale;
     if (zoom <= 0 || !zoom.isFinite) return;
     setState(() {
@@ -3039,7 +2039,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
         height: band.height,
         child: IgnorePointer(
           child: CustomPaint(
-            painter: _StackRulerPainter(
+            painter: StackRulerPainter(
               vertical: vertical,
               canvasSize: vertical ? _canvasWidth : _stackHeight,
               zoom: zoom,
@@ -3101,7 +2101,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       height: band.height,
       child: IgnorePointer(
         child: CustomPaint(
-          painter: _StackGuidePainter(
+          painter: StackGuidePainter(
             vertical: vertical,
             thickness: dragging ? 1.6 : 1.0,
             color: color,
@@ -3134,6 +2134,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       _dragCurrentPos = null;
       _dragDelta = Offset.zero;
       _dragIsDuplicate = false;
+      _dragLockedAxis = null;
       _groupStartUnion = null;
       _guideX = const [];
       _guideY = const [];
@@ -3210,6 +2211,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       _dragCurrentPos = null;
       _dragDelta = Offset.zero;
       _dragIsDuplicate = false;
+      _dragLockedAxis = null;
       _groupStartUnion = null;
       _guideX = const [];
       _guideY = const [];
@@ -3330,6 +2332,10 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       final canvas = Rect.fromLTWH(0, 0, _canvasWidth, _stackHeight);
       if (!canvas.contains(at)) return;
       _addNewItem(at: at);
+      return;
+    }
+    if (hit.type == 'stack') {
+      _enterNestedStack(hit);
       return;
     }
     final index = _session.indexOf(hit.id);
@@ -3469,38 +2475,41 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
     }
     final nudge = _nudgeDelta(key, shift);
     if (nudge != null) {
-      final ids = _session.selection;
-      if (ids.isEmpty) return KeyEventResult.ignored;
-      // Alt+стрелка — ресайз вместо перемещения: якорь стоит, растут правый
-      // и нижний край.
-      if (keyboard.isAltPressed) {
-        _commitChildren(
-          nudgeResize(
-            children: _children,
-            ids: ids,
-            delta: nudge,
-            width: _canvasWidth,
-            height: _stackHeight,
-          ),
-          kind: StackEditKind.resize,
-          coalesce: true,
-        );
-        return KeyEventResult.handled;
-      }
-      _commitChildren(
-        translateChildren(
-          children: _children,
-          ids: ids,
-          delta: nudge,
-          width: _canvasWidth,
-          height: _stackHeight,
-        ),
-        kind: StackEditKind.nudge,
-        coalesce: true,
-      );
+      if (_session.selection.isEmpty) return KeyEventResult.ignored;
+      _nudgeSelection(nudge, resize: keyboard.isAltPressed);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  void _nudgeSelection(Offset delta, {bool resize = false}) {
+    final ids = _session.selection;
+    if (ids.isEmpty) return;
+    if (resize) {
+      _commitChildren(
+        nudgeResize(
+          children: _children,
+          ids: ids,
+          delta: delta,
+          width: _canvasWidth,
+          height: _stackHeight,
+        ),
+        kind: StackEditKind.resize,
+        coalesce: true,
+      );
+      return;
+    }
+    _commitChildren(
+      translateChildren(
+        children: _children,
+        ids: ids,
+        delta: delta,
+        width: _canvasWidth,
+        height: _stackHeight,
+      ),
+      kind: StackEditKind.nudge,
+      coalesce: true,
+    );
   }
 
   KeyEventResult _undo() =>
@@ -3580,6 +2589,21 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
           child: SingleChildScrollView(
             child: Wrap(
               children: [
+                if (child.type == 'stack')
+                  ListTile(
+                    leading: Icon(
+                      Icons.open_in_new_rounded,
+                      color: scheme.primary,
+                    ),
+                    title: Text(tr('Открыть вложенный стек')),
+                    subtitle: Text(
+                      tr('Редактировать слои внутри этого стека'),
+                    ),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _enterNestedStack(child);
+                    },
+                  ),
                 ListTile(
                   leading: Icon(Icons.edit_rounded, color: scheme.onSurface),
                   title: Text(tr('Редактировать')),
@@ -3671,6 +2695,20 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
                   onTap: () {
                     Navigator.pop(context);
                     _openRenameLayerSheet(child);
+                  },
+                ),
+                ListTile(
+                  leading: Icon(
+                    Icons.folder_outlined,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  title: Text(tr('Переместить в папку…')),
+                  subtitle: Text(
+                    child.folderName ?? tr('Сейчас в корне (без папки)'),
+                  ),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _moveChildToFolderFlow(child);
                   },
                 ),
                 ListTile(
@@ -3815,8 +2853,8 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       offsetBottom: dy + kStackNewChildHalfHeight,
     );
     final children = List<ContentItem>.from(_children)..add(child);
-    _session.select(child.id);
     _commitChildren(children, kind: StackEditKind.add);
+    _session.select(child.id);
   }
 
   /// Черновик/финал из вложенного редактора: заменяем слой по id или
@@ -3849,15 +2887,48 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
     }
   }
 
-  /// Добавить слой: тот же выбор типа, что у элемента ноды. Раньше «+» на
-  /// канвасе создавала только текст, и за картинку или кнопку приходилось
-  /// уходить в список детей. [at] — точка двойного тапа: слой появляется там,
-  /// где его вызвали.
+  ContentItem _newNestedStackItem() => ContentItem(
+    id: const Uuid().v4(),
+    type: 'stack',
+    layerName: tr('Вложенный стек'),
+    stackWidth: 260,
+    stackHeight: 140,
+    borderRadius: 10,
+    backgroundColor: const Color(0x442A3244),
+    children: const [],
+  );
+
+  void _addNestedStack({Offset? at}) {
+    final stack = _newNestedStackItem();
+    final point = at ?? _spawnPoint();
+    final w = math.min(260.0, _canvasWidth);
+    final h = math.min(140.0, _stackHeight);
+    final left = (point.dx - w / 2)
+        .clamp(0.0, math.max(0.0, _canvasWidth - w))
+        .toDouble();
+    final top = (point.dy - h / 2)
+        .clamp(0.0, math.max(0.0, _stackHeight - h))
+        .toDouble();
+    final child = stack.stackChildWithRect(
+      Rect.fromLTWH(left, top, w, h),
+      _canvasWidth,
+      _stackHeight,
+    );
+    final children = List<ContentItem>.from(_children)..add(child);
+    _commitChildren(children, kind: StackEditKind.add);
+    _session.select(child.id);
+  }
+
+  /// Добавить слой: тот же выбор типа, что у элемента ноды (включая вложенный
+  /// стек). [at] — точка двойного тапа: слой появляется там, где его вызвали.
   Future<void> _addNewItem({Offset? at}) async {
     await ContentAddMenuSheet.show(
       context,
-      excludeTypes: const ['stack'],
       onItemSelected: (type, {pluginTypeId}) async {
+        if (type == 'stack') {
+          _addNestedStack(at: at);
+          return;
+        }
         final ContentItem? created;
         if (type == 'plugin') {
           // Плагин добавляется только через форму: пустой айтем в плеере
@@ -3881,8 +2952,6 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       },
       // Буфер у канваса свой (Ctrl+C/V по слоям) — «вставить» ведёт туда же.
       onPaste: _paste,
-      // Шаблоны в стек ещё не применяются — строку «Из шаблона» в меню
-      // не показываем вместо обещания «позже».
     );
   }
 
@@ -3959,6 +3028,19 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final screenW = MediaQuery.sizeOf(context).width;
+    final isWideDesktop = screenW >= 1080.0;
+    final isCompactPhone = screenW < 600.0;
+
+    if (isWideDesktop && !_autoOpenedWidePanels) {
+      _autoOpenedWidePanels = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_layersOpen) {
+          setState(() => _layersOpen = true);
+        }
+      });
+    }
+
     // Имена ресурсов — как и [_fittedScale], пишем из build: читают и модалки,
     // открываемые вне build, где watch запрещён.
     _resourceNames =
@@ -3968,544 +3050,1465 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
     // панель слоёв показывала бы «Плагин» до первой посторонней пересборки.
     ref.watch(pluginContentTypesProvider);
 
-    return Scaffold(
-      backgroundColor: scheme.surfaceDim,
-      appBar: AppBar(
-        title: Text(
-          tr('Редактор стека (канвас)'),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        // На телефоне восемь кнопок в строку не влезают, и AppBar переполняется
-        // ещё до панели слоёв. Лента действий прокручивается, заголовку
-        // остаётся треть ширины; на десктопе лента шире самих кнопок не стала.
-        actions: [
-          SizedBox(
-            width: math.min(
-              kStackAppBarActionsWidth,
-              MediaQuery.sizeOf(context).width * 0.62,
+    return PopScope(
+      canPop: _parentTrail.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _parentTrail.isNotEmpty) {
+          _exitToTrailIndex(_parentTrail.length - 1);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: scheme.surfaceDim,
+        appBar: AppBar(
+          titleSpacing: isCompactPhone ? 4 : null,
+          title: _parentTrail.isEmpty
+              ? Text(
+                  isCompactPhone
+                      ? tr('Стек')
+                      : tr('Редактор стека (канвас)'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                )
+              : _buildBreadcrumbsTitle(scheme),
+          actions: [
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: isWideDesktop
+                    ? math.max(420.0, screenW * 0.72)
+                    : isCompactPhone
+                    ? screenW * 0.72
+                    : math.min(kStackAppBarActionsWidth + 180, screenW * 0.66),
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!isCompactPhone) ...[
+                      FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                        ),
+                        onPressed: _addNewItem,
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: Text(tr('Слой')),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    IconButton(
+                      visualDensity:
+                          isCompactPhone ? VisualDensity.compact : null,
+                      tooltip: tr('Холст и фон стека'),
+                      icon: const Icon(Icons.aspect_ratio_rounded),
+                      onPressed: () {
+                        if (isWideDesktop) {
+                          setState(() {
+                            _inspectorOpen = true;
+                            _inspectorTab = 2;
+                          });
+                        } else {
+                          _openStackPropsSheet();
+                        }
+                      },
+                    ),
+                    IconButton(
+                      visualDensity:
+                          isCompactPhone ? VisualDensity.compact : null,
+                      tooltip: _layersOpen
+                          ? tr('Скрыть панель слоёв')
+                          : tr('Панель слоёв: z-порядок (долгое нажатие на строку), видимость, замок, выбор'),
+                      icon: Icon(
+                        Icons.layers_rounded,
+                        color: _layersOpen ? scheme.primary : null,
+                      ),
+                      onPressed: () =>
+                          setState(() => _layersOpen = !_layersOpen),
+                    ),
+                    IconButton(
+                      visualDensity:
+                          isCompactPhone ? VisualDensity.compact : null,
+                      tooltip: _session.undoLabel == null
+                          ? tr('Отменить')
+                          : trf('Отменить: {action}', {
+                              'action': _session.undoLabel,
+                            }),
+                      icon: const Icon(Icons.undo_rounded),
+                      onPressed:
+                          _session.canUndo ? () => _session.undo() : null,
+                    ),
+                    IconButton(
+                      visualDensity:
+                          isCompactPhone ? VisualDensity.compact : null,
+                      tooltip: _session.redoLabel == null
+                          ? tr('Вернуть')
+                          : trf('Вернуть: {action}', {
+                              'action': _session.redoLabel,
+                            }),
+                      icon: const Icon(Icons.redo_rounded),
+                      onPressed:
+                          _session.canRedo ? () => _session.redo() : null,
+                    ),
+                    _buildViewMenu(scheme),
+                    IconButton(
+                      visualDensity:
+                          isCompactPhone ? VisualDensity.compact : null,
+                      tooltip: _marqueeMode
+                          ? tr('Рамка выделения включена: тащите по фону (M — выкл)')
+                          : tr('Рамка выделения выключена: фон панорамирует (M или Shift+драг — рамка)'),
+                      icon: Icon(
+                        Icons.crop_free,
+                        color: _marqueeMode ? scheme.primary : null,
+                      ),
+                      onPressed: () =>
+                          setState(() => _marqueeMode = !_marqueeMode),
+                    ),
+                    if (isWideDesktop)
+                      IconButton(
+                        tooltip: _inspectorOpen
+                            ? tr('Скрыть инспектор')
+                            : tr('Показать инспектор'),
+                        icon: Icon(
+                          Icons.view_sidebar_outlined,
+                          color: _inspectorOpen ? scheme.primary : null,
+                        ),
+                        onPressed: () =>
+                            setState(() => _inspectorOpen = !_inspectorOpen),
+                      ),
+                    IconButton(
+                      visualDensity:
+                          isCompactPhone ? VisualDensity.compact : null,
+                      tooltip: tr('Горячие клавиши'),
+                      icon: const Icon(Icons.keyboard_alt_outlined),
+                      onPressed: () => showStackCanvasHotkeys(context),
+                    ),
+                  ],
+                ),
+              ),
             ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+          ],
+        ),
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            final desktopLayout = constraints.maxWidth >= 1080.0;
+            final compactLayout = constraints.maxWidth < 600.0;
+            final selection = _session.selection;
+            final primary = _session.primaryChild;
+
+            if (compactLayout) {
+              return Focus(
+                focusNode: _focusNode,
+                autofocus: true,
+                onKeyEvent: _onKey,
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (ctx, canvasBox) => _buildCanvasViewport(
+                          ctx,
+                          scheme,
+                          canvasBox.biggest,
+                          selection,
+                          primary,
+                          isCompactPhone: true,
+                        ),
+                      ),
+                    ),
+                    if (_layersOpen)
+                      SizedBox(
+                        height: math.min(
+                          constraints.maxHeight * 0.48,
+                          340.0,
+                        ),
+                        child: _buildLayersPanel(scheme, isBottomSheet: true),
+                      )
+                    else
+                      _buildMobileStudioDock(scheme, primary, selection),
+                  ],
+                ),
+              );
+            }
+
+            final leftPanelW = desktopLayout && _layersOpen ? 252.0 : 0.0;
+            final rightDockW = desktopLayout && _inspectorOpen ? 296.0 : 0.0;
+            final overlayLayersW =
+                !desktopLayout && _layersOpen
+                    ? _layersPanelWidth(constraints.maxWidth)
+                    : 0.0;
+
+            final canvasLeft = leftPanelW;
+            final canvasRight = desktopLayout ? rightDockW : overlayLayersW;
+            final cw = math.max(
+              120.0,
+              constraints.maxWidth - canvasLeft - canvasRight,
+            );
+            final ch = constraints.maxHeight;
+
+            return Focus(
+              focusNode: _focusNode,
+              autofocus: true,
+              onKeyEvent: _onKey,
+              child: Stack(
                 children: [
-                  IconButton(
-                    tooltip: tr('Холст и фон стека'),
-                    icon: const Icon(Icons.aspect_ratio_rounded),
-                    onPressed: _openStackPropsSheet,
-                  ),
-                  IconButton(
-                    tooltip: _layersOpen
-                        ? tr('Скрыть панель слоёв')
-                        : tr('Панель слоёв: z-порядок (долгое нажатие на строку), видимость, замок, выбор'),
-                    icon: Icon(
-                      Icons.layers_rounded,
-                      color: _layersOpen ? scheme.primary : null,
+                  Positioned(
+                    left: canvasLeft,
+                    right: canvasRight,
+                    top: 0,
+                    bottom: 0,
+                    child: _buildCanvasViewport(
+                      context,
+                      scheme,
+                      Size(cw, ch),
+                      selection,
+                      primary,
+                      isCompactPhone: false,
                     ),
-                    onPressed: () => setState(() => _layersOpen = !_layersOpen),
                   ),
-                  IconButton(
-                    tooltip: _marqueeMode
-                        ? tr('Рамка выделения включена: тащите по фону (M — выкл)')
-                        : tr('Рамка выделения выключена: фон панорамирует (M или Shift+драг — рамка)'),
-                    icon: Icon(
-                      Icons.crop_free,
-                      color: _marqueeMode ? scheme.primary : null,
+
+                  if (_layersOpen)
+                    Positioned(
+                      left: desktopLayout ? 0 : null,
+                      right: desktopLayout ? null : 0,
+                      top: 0,
+                      bottom: 0,
+                      width: desktopLayout ? leftPanelW : overlayLayersW,
+                      child: _buildLayersPanel(scheme),
                     ),
-                    onPressed: () =>
-                        setState(() => _marqueeMode = !_marqueeMode),
-                  ),
-                  IconButton(
-                    tooltip: _session.undoLabel == null
-                        ? tr('Отменить')
-                        : trf('Отменить: {action}', {
-                            'action': _session.undoLabel,
+
+                  if (desktopLayout && _inspectorOpen)
+                    Positioned(
+                      right: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: rightDockW,
+                      child: _buildDesktopInspector(
+                        scheme,
+                        primary,
+                        selection.length,
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCanvasViewport(
+    BuildContext context,
+    ColorScheme scheme,
+    Size viewportSize,
+    Set<String> selection,
+    ContentItem? primary, {
+    required bool isCompactPhone,
+  }) {
+    final cw = math.max(120.0, viewportSize.width);
+    final ch = math.max(80.0, viewportSize.height);
+    _viewportSize = Size(cw, ch);
+
+    // FittedBox scale — масштаб, при котором _canvasWidth×_stackHeight
+    // вписывается строго в область холста [cw × ch]. Поскольку сам холст и
+    // оверлей ручек лежат в одном стеке, открытие панелей и выдвижных
+    // ящиков никогда не сдвигает рамку выделения.
+    final s = math.min(cw / _canvasWidth, ch / _stackHeight);
+    final ox = (cw - _canvasWidth * s) / 2;
+    final oy = (ch - _stackHeight * s) / 2;
+    _fittedScale = s;
+    _fittedOrigin = Offset(ox, oy);
+
+    return Stack(
+      clipBehavior: Clip.hardEdge,
+      children: [
+        Positioned.fill(
+          child: CustomPaint(
+            painter: StackBgGridPainter(
+              camera: _camera,
+              gridColor:
+                  Color.lerp(scheme.surface, scheme.onSurface, 0.09) ??
+                  scheme.onSurface,
+              backgroundColor: scheme.surfaceDim,
+            ),
+          ),
+        ),
+        Positioned.fill(
+          child: MouseRegion(
+            key: const ValueKey('stack_canvas_input'),
+            cursor: _canvasCursor,
+            onHover: _onCanvasHover,
+            onExit: (_) => _setHover(null),
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (event) {
+                _pointerDownPos = event.localPosition;
+              },
+              onPointerSignal: (event) {
+                if (event is PointerScrollEvent) {
+                  final speed = 0.05;
+                  final newScale = event.scrollDelta.dy < 0
+                      ? _camera.scale * (1 + speed)
+                      : _camera.scale / (1 + speed);
+                  setState(() {
+                    _camera = _camera.zoomAt(newScale, event.localPosition);
+                  });
+                }
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onScaleStart: _onScaleStart,
+                onScaleUpdate: _onScaleUpdate,
+                onScaleEnd: _onScaleEnd,
+                onTapUp: _onTapUp,
+                onDoubleTapDown: _onDoubleTapDown,
+                onLongPressStart: (details) {
+                  final hit = _hitTestChild(details.localPosition);
+                  if (hit != null) _showItemContextMenu(hit);
+                },
+                child: Transform(
+                  transform: Matrix4.identity()
+                    ..translate(_camera.offset.dx, _camera.offset.dy)
+                    ..scale(_camera.scale),
+                  child: FittedBox(
+                    fit: BoxFit.contain,
+                    child: SizedBox(
+                      width: _canvasWidth,
+                      height: _stackHeight,
+                      child: Stack(
+                        key: const ValueKey('stack_children_layer'),
+                        clipBehavior:
+                            _showOutsideCanvas ? Clip.none : Clip.hardEdge,
+                        children: [
+                          if (_stackItem.backgroundColor != null)
+                            Positioned.fill(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: _stackItem.backgroundColor,
+                                  borderRadius: _stackItem.borderRadius != null
+                                      ? BorderRadius.circular(
+                                          _stackItem.borderRadius!,
+                                        )
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          if (_stackItem.hasStackBackgroundImage)
+                            Positioned.fill(
+                              child: StackBackgroundFile(
+                                questId: widget.questId,
+                                source: _stackItem.stackBackgroundPath!,
+                                fit: _stackItem.stackBackgroundFit,
+                              ),
+                            ),
+                          if (_gridVisible)
+                            Positioned.fill(
+                              key: const ValueKey('stack_grid'),
+                              child: CustomPaint(
+                                painter: StackCanvasGridPainter(
+                                  step: _gridStep,
+                                  color: scheme.onSurface.withOpacity(0.10),
+                                  zoom: _fittedScale * _camera.scale,
+                                ),
+                              ),
+                            ),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            top: _stackHeight / 2 - 0.5,
+                            height: 1,
+                            child: CustomPaint(
+                              painter: StackDashedLinePainter(
+                                color: Colors.white.withOpacity(0.12),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            left: _canvasWidth / 2 - 0.5,
+                            top: 0,
+                            width: 1,
+                            bottom: 0,
+                            child: CustomPaint(
+                              painter: StackDashedLinePainter(
+                                color: Colors.white.withOpacity(0.12),
+                                vertical: true,
+                              ),
+                            ),
+                          ),
+                          ..._children.map((child) {
+                            final rect = _displayRect(child);
+                            if (rect.width <= 0 || rect.height <= 0) {
+                              return const SizedBox.shrink();
+                            }
+                            Widget box = paintStackChildBox(
+                              child,
+                              _buildChildWidget(
+                                child,
+                                _session.isSelected(child.id),
+                              ),
+                            );
+                            if (child.isHidden) {
+                              box = Opacity(
+                                opacity: 0.25,
+                                child: IgnorePointer(child: box),
+                              );
+                            }
+                            return Positioned(
+                              left: rect.left,
+                              top: rect.top,
+                              width: rect.width,
+                              height: rect.height,
+                              child: box,
+                            );
                           }),
-                    icon: const Icon(Icons.undo_rounded),
-                    onPressed: _session.canUndo ? () => _session.undo() : null,
+                          if (_guideX.isNotEmpty ||
+                              _guideY.isNotEmpty ||
+                              _measures.isNotEmpty ||
+                              _marqueeStart != null ||
+                              _hoverBox != null)
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: CustomPaint(
+                                  key: const ValueKey('stack_overlay'),
+                                  painter: StackOverlayPainter(
+                                    guideX: _guideX,
+                                    guideY: _guideY,
+                                    measures: _measures,
+                                    marquee: _marqueeRect,
+                                    marqueeSubtract: _marqueeSubtractive,
+                                    hover: _hoverBox?.rect,
+                                    hoverRotation: _hoverBox?.rotation ?? 0,
+                                    hoverScale: _hoverBox?.scale ?? 1,
+                                    accent: const Color(0xFF26C6DA),
+                                    zoom: _fittedScale * _camera.scale,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
-                  IconButton(
-                    tooltip: _session.redoLabel == null
-                        ? tr('Вернуть')
-                        : trf('Вернуть: {action}', {
-                            'action': _session.redoLabel,
-                          }),
-                    icon: const Icon(Icons.redo_rounded),
-                    onPressed: _session.canRedo ? () => _session.redo() : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+        _buildCanvasFrame(scheme),
+        ..._buildCanvasEdgeHandle(scheme),
+        ..._buildRulersAndGuides(scheme),
+        if (_showAxisGizmo && primary != null && !primary.locked)
+          ..._buildMoveGizmo(primary, selection.length),
+        if (primary != null && selection.length == 1)
+          ..._buildHandles(primary, scheme)
+        else if (selection.length > 1)
+          ..._buildGroupHandles(scheme),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: SafeArea(
+            bottom: false,
+            child: _buildTopHudPill(
+              context,
+              scheme,
+              primary,
+              selection.length,
+              isCompactPhone: isCompactPhone,
+            ),
+          ),
+        ),
+        if (!isCompactPhone && selection.isNotEmpty)
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 16,
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: _buildAlignBar(scheme, selection.length),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildTopHudPill(
+    BuildContext context,
+    ColorScheme scheme,
+    ContentItem? primary,
+    int selectionCount, {
+    required bool isCompactPhone,
+  }) {
+    return Container(
+      margin: EdgeInsets.symmetric(
+        horizontal: isCompactPhone ? 10 : 16,
+        vertical: isCompactPhone ? 6 : 8,
+      ),
+      padding: EdgeInsets.symmetric(
+        horizontal: isCompactPhone ? 12 : 14,
+        vertical: isCompactPhone ? 5 : 6,
+      ),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withOpacity(0.92),
+        borderRadius: BorderRadius.circular(isCompactPhone ? 12 : 14),
+        border: Border.all(color: scheme.outlineVariant.withOpacity(0.4)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final inlineRect =
+              !isCompactPhone &&
+              _inlineRect(context, primary, selectionCount, box.maxWidth);
+          if (isCompactPhone) {
+            return Row(
+              children: [
+                Icon(
+                  primary != null
+                      ? _layerIcon(primary.type)
+                      : Icons.dashboard_customize_outlined,
+                  color: scheme.primary,
+                  size: 16,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: InkWell(
+                    onTap: primary != null && selectionCount == 1
+                        ? () => _openChildPropsSheet(primary)
+                        : null,
+                    child: Text(
+                      primary != null && selectionCount == 1
+                          ? '${_layerLabel(primary)} · ${_displayRect(primary).left.round()}, ${_displayRect(primary).top.round()} · ${_displayRect(primary).width.round()}×${_displayRect(primary).height.round()}'
+                          : _statusLabel(primary, selectionCount),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: scheme.onSurface,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
+                ),
+                if (primary != null && selectionCount == 1) ...[
+                  if (primary.type == 'stack') ...[
+                    const SizedBox(width: 6),
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      avatar: const Icon(Icons.open_in_new_rounded, size: 13),
+                      label: Text(
+                        tr('Открыть'),
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      onPressed: () => _enterNestedStack(primary),
+                    ),
+                  ],
                   IconButton(
-                    tooltip:
-                        tr('Вписать стек в экран (Ctrl+0), к выделению — Ctrl+2'),
-                    icon: const Icon(Icons.fit_screen_rounded),
-                    onPressed: _fitStackInView,
-                  ),
-                  IconButton(
-                    tooltip: tr('Масштаб 100 % (Ctrl+1)'),
-                    icon: const Icon(Icons.center_focus_strong_rounded),
-                    onPressed: _zoomToActualSize,
-                  ),
-                  IconButton(
-                    tooltip: tr('Горячие клавиши'),
-                    icon: const Icon(Icons.keyboard_alt_outlined),
-                    onPressed: () => showStackCanvasHotkeys(context),
+                    tooltip: tr('Переименовать слой'),
+                    iconSize: 18,
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      Icons.label_outline_rounded,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    onPressed: () => _openRenameLayerSheet(primary),
                   ),
                 ],
+              ],
+            );
+          }
+
+          final actions = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (primary != null && selectionCount == 1) ...[
+                if (primary.type == 'stack')
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.open_in_new_rounded, size: 14),
+                      label: Text(
+                        tr('Открыть'),
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      onPressed: () => _enterNestedStack(primary),
+                    ),
+                  ),
+                TriggerSlotButtons(
+                  item: primary,
+                  compact: true,
+                  warningTooltip: stackChildPressWarning(
+                    stack: _stackItem,
+                    child: primary,
+                  ),
+                  onSlotTap: (slot) => _itemHelper.onTriggerSlotTap(
+                    _session.indexOf(primary.id) ?? -1,
+                    slot,
+                  ),
+                  onSettings: () {
+                    final index = _session.indexOf(primary.id);
+                    if (index != null) _openChildTriggers(index);
+                  },
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: tr('Свойства объекта'),
+                  iconSize: 20,
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.tune_rounded, color: scheme.primary),
+                  onPressed: () => _openChildPropsSheet(primary),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: tr('Переименовать слой'),
+                  iconSize: 20,
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.label_outline_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  onPressed: () => _openRenameLayerSheet(primary),
+                ),
+              ],
+            ],
+          );
+
+          return Row(
+            children: [
+              Icon(
+                primary != null
+                    ? Icons.ads_click_rounded
+                    : Icons.dashboard_customize_outlined,
+                color: scheme.primary,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: inlineRect
+                    ? StackRectFields(
+                        key: ValueKey('rect_fields_${primary!.id}'),
+                        childId: primary.id,
+                        rect: _displayRect(primary),
+                        scheme: scheme,
+                        onChanged: (part, value) =>
+                            _commitRectPart(primary.id, part, value),
+                      )
+                    : Text(
+                        _statusLabel(primary, selectionCount),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: scheme.onSurface,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+              ),
+              if (primary != null && selectionCount == 1)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: box.maxWidth * 0.48),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: actions,
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildBreadcrumbsTitle(ColorScheme scheme) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < _parentTrail.length; i++) ...[
+            InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => _exitToTrailIndex(i),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Text(
+                  _parentTrail[i].label,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 16,
+              color: scheme.onSurfaceVariant,
+            ),
+          ],
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: Text(
+              _stackTitleOf(_stackItem),
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurface,
               ),
             ),
           ),
         ],
       ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          // Панель слоёв — оверлей справа, но канвас под неё сжимается:
-          // иначе панель легла бы ровно на те объекты, которые двигают.
-          final panelW = _layersOpen
-              ? _layersPanelWidth(constraints.maxWidth)
-              : 0.0;
-          final cw = constraints.maxWidth - panelW;
-          final ch = constraints.maxHeight;
-          _viewportSize = Size(cw, ch);
+    );
+  }
 
-          // FittedBox scale — масштаб, при котором 720×stackHeight
-          // вписывается в viewport.
-          final s = math.min(cw / _canvasWidth, ch / _stackHeight);
-          final ox = (cw - _canvasWidth * s) / 2;
-          final oy = (ch - _stackHeight * s) / 2;
-          _fittedScale = s;
-          _fittedOrigin = Offset(ox, oy);
-
-          final selection = _session.selection;
-          final primary = _session.primaryChild;
-
-          return Focus(
-            focusNode: _focusNode,
-            autofocus: true,
-            onKeyEvent: _onKey,
-            child: Stack(
-              children: [
-                // Фон: тёмный + сетка
-                Positioned.fill(
-                  child: CustomPaint(
-                    painter: _GridPainter(
-                      camera: _camera,
-                      gridColor:
-                          Color.lerp(scheme.surface, scheme.onSurface, 0.12) ??
-                          scheme.onSurface,
-                      backgroundColor: scheme.surfaceDim,
-                    ),
-                  ),
-                ),
-
-                // Дети стека: FittedBox + Transform (pan/zoom)
-                Positioned.fill(
-                  child: MouseRegion(
-                    key: const ValueKey('stack_canvas_input'),
-                    cursor: _canvasCursor,
-                    onHover: _onCanvasHover,
-                    onExit: (_) => _setHover(null),
-                    child: Listener(
-                      // Поведение обязано быть translucent: детектор ниже по
-                      // дереву тоже translucent и родителю возвращает false,
-                      // поэтому без явного поведения слушатель просто не попал
-                      // бы в путь hit-теста на свободном фоне — и точка
-                      // касания осталась бы неизвестной.
-                      behavior: HitTestBehavior.translucent,
-                      onPointerDown: (event) {
-                        _pointerDownPos = event.localPosition;
-                      },
-                      onPointerSignal: (event) {
-                        if (event is PointerScrollEvent) {
-                          final speed = 0.05;
-                          final newScale = event.scrollDelta.dy < 0
-                              ? _camera.scale * (1 + speed)
-                              : _camera.scale / (1 + speed);
-                          setState(() {
-                            _camera = _camera.zoomAt(
-                              newScale,
-                              event.localPosition,
-                            );
-                          });
-                        }
-                      },
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onScaleStart: _onScaleStart,
-                        onScaleUpdate: _onScaleUpdate,
-                        onScaleEnd: _onScaleEnd,
-                        onTapUp: _onTapUp,
-                        onDoubleTapDown: _onDoubleTapDown,
-                        onLongPressStart: (details) {
-                          final hit = _hitTestChild(details.localPosition);
-                          if (hit != null) _showItemContextMenu(hit);
-                        },
-                        child: Transform(
-                          transform: Matrix4.identity()
-                            ..translate(_camera.offset.dx, _camera.offset.dy)
-                            ..scale(_camera.scale),
-                          child: FittedBox(
-                            fit: BoxFit.contain,
-                            child: SizedBox(
-                              width: _canvasWidth,
-                              height: _stackHeight,
-                              child: Stack(
-                                key: const ValueKey('stack_children_layer'),
-                                // Выкл. режим = честная копия плеера: за
-                                // рамкой ничего не остаётся. Вкл. = слой
-                                // дорисовывается снаружи, под затемнённой
-                                // зоной отсечки.
-                                clipBehavior: _showOutsideCanvas
-                                    ? Clip.none
-                                    : Clip.hardEdge,
-                                children: [
-                                  // Фон стека — при наличии цвета или
-                                  // картинки-фона (как в GameStackWidget).
-                                  if (_stackItem.backgroundColor != null)
-                                    Positioned.fill(
-                                      child: DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          color: _stackItem.backgroundColor,
-                                          borderRadius:
-                                              _stackItem.borderRadius != null
-                                              ? BorderRadius.circular(
-                                                  _stackItem.borderRadius!,
-                                                )
-                                              : null,
-                                        ),
-                                      ),
-                                    ),
-                                  // Картинка-фон тем же виджетом, что рисует
-                                  // игра: автор обязан видеть то, что получит
-                                  // игрок, — включая режим «мозаика».
-                                  if (_stackItem.hasStackBackgroundImage)
-                                    Positioned.fill(
-                                      child: StackBackgroundFile(
-                                        questId: widget.questId,
-                                        source: _stackItem.stackBackgroundPath!,
-                                        fit: _stackItem.stackBackgroundFit,
-                                      ),
-                                    ),
-                                  // Сетка — под объектами и под осевыми
-                                  // пунктирами: она ориентир, а не участник.
-                                  if (_gridVisible)
-                                    Positioned.fill(
-                                      key: const ValueKey('stack_grid'),
-                                      child: CustomPaint(
-                                        painter: _StackGridPainter(
-                                          step: _gridStep,
-                                          color: scheme.onSurface.withOpacity(
-                                            0.10,
-                                          ),
-                                          zoom: _fittedScale * _camera.scale,
-                                        ),
-                                      ),
-                                    ),
-                                  // Пунктир по центру
-                                  Positioned(
-                                    left: 0,
-                                    right: 0,
-                                    top: _stackHeight / 2 - 0.5,
-                                    height: 1,
-                                    child: CustomPaint(
-                                      painter: _DashedLinePainter(
-                                        color: Colors.white.withOpacity(0.12),
-                                      ),
-                                    ),
-                                  ),
-                                  Positioned(
-                                    left: _canvasWidth / 2 - 0.5,
-                                    top: 0,
-                                    width: 1,
-                                    bottom: 0,
-                                    child: CustomPaint(
-                                      painter: _DashedLinePainter(
-                                        color: Colors.white.withOpacity(0.12),
-                                        vertical: true,
-                                      ),
-                                    ),
-                                  ),
-                                  // Дети стека — реальные виджеты
-                                  ..._children.map((child) {
-                                    final rect = _displayRect(child);
-                                    if (rect.width <= 0 || rect.height <= 0) {
-                                      return const SizedBox.shrink();
-                                    }
-                                    Widget box = paintStackChildBox(
-                                      child,
-                                      _buildChildWidget(
-                                        child,
-                                        _session.isSelected(child.id),
-                                      ),
-                                    );
-                                    if (child.isHidden) {
-                                      // Призрак: видно, где объект лежит, но
-                                      // канвас его не трогает — скрытым правят
-                                      // из панели слоёв.
-                                      box = Opacity(
-                                        opacity: 0.25,
-                                        child: IgnorePointer(child: box),
-                                      );
-                                    }
-                                    return Positioned(
-                                      left: rect.left,
-                                      top: rect.top,
-                                      width: rect.width,
-                                      height: rect.height,
-                                      child: box,
-                                    );
-                                  }),
-                                  // Служебный слой: линии прилипания, рамка
-                                  // выделения и обводка объекта под курсором.
-                                  // IgnorePointer — чтобы слой не съел жест драга.
-                                  if (_guideX.isNotEmpty ||
-                                      _guideY.isNotEmpty ||
-                                      _measures.isNotEmpty ||
-                                      _marqueeStart != null ||
-                                      _hoverBox != null)
-                                    Positioned.fill(
-                                      child: IgnorePointer(
-                                        child: CustomPaint(
-                                          key: const ValueKey('stack_overlay'),
-                                          painter: _OverlayPainter(
-                                            guideX: _guideX,
-                                            guideY: _guideY,
-                                            measures: _measures,
-                                            marquee: _marqueeRect,
-                                            marqueeSubtract:
-                                                _marqueeSubtractive,
-                                            hover: _hoverBox?.rect,
-                                            hoverRotation:
-                                                _hoverBox?.rotation ?? 0,
-                                            hoverScale: _hoverBox?.scale ?? 1,
-                                            accent: const Color(0xFF26C6DA),
-                                            zoom: _fittedScale * _camera.scale,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-                // Край холста и зона отсечки — под линейками и ручками:
-                // служебная разметка, которая ничего не перехватывает.
-                _buildCanvasFrame(),
-
-                // Ручка высоты холста. До ручек объектов: объект, лежащий на
-                // кромке, всё равно должен хвататься за свои углы.
-                ..._buildCanvasEdgeHandle(scheme),
-
-                // Линейки и направляющие — поверх холста, но под ручками
-                // объектов: схватить угол всегда важнее, чем подвинуть линию.
-                ..._buildRulersAndGuides(scheme),
-
-                // Ручки resize: для одного объекта — вокруг него, для группы
-                // — вокруг ограничивающего rect'а, и тянут они всех детей.
-                if (primary != null && selection.length == 1)
-                  ..._buildHandles(primary, scheme)
-                else if (selection.length > 1)
-                  ..._buildGroupHandles(scheme),
-
-                // Инфо-бар
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: panelW,
-                  child: SafeArea(
-                    bottom: false,
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHigh.withOpacity(0.92),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: scheme.outlineVariant.withOpacity(0.4),
-                        ),
-                      ),
-                      child: LayoutBuilder(
-                        builder: (context, box) {
-                          // Цифры выделения: полями, если слой один и полоса
-                          // довольно широкая, — иначе подписью.
-                          final inlineRect = _inlineRect(
-                            context,
-                            primary,
-                            selection.length,
-                            box.maxWidth,
-                          );
-                          final actions = Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              // Быстрые триггеры выбранного объекта — те же
-                              // иконки, что в списке детей и в карточке
-                              // элемента ноды.
-                              if (primary != null && selection.length == 1) ...[
-                                TriggerSlotButtons(
-                                  item: primary,
-                                  compact: true,
-                                  warningTooltip: stackChildPressWarning(
-                                    stack: _stackItem,
-                                    child: primary,
-                                  ),
-                                  onSlotTap: (slot) =>
-                                      _itemHelper.onTriggerSlotTap(
-                                        _session.indexOf(primary.id) ?? -1,
-                                        slot,
-                                      ),
-                                  onSettings: () {
-                                    final index = _session.indexOf(primary.id);
-                                    if (index != null) {
-                                      _openChildTriggers(index);
-                                    }
-                                  },
-                                ),
-                                const SizedBox(width: 4),
-                                IconButton(
-                                  tooltip: tr('Свойства объекта'),
-                                  iconSize: 20,
-                                  visualDensity: VisualDensity.compact,
-                                  icon: Icon(
-                                    Icons.tune_rounded,
-                                    color: scheme.primary,
-                                  ),
-                                  onPressed: () =>
-                                      _openChildPropsSheet(primary),
-                                ),
-                                const SizedBox(width: 4),
-                                IconButton(
-                                  tooltip: tr('Переименовать слой'),
-                                  iconSize: 20,
-                                  visualDensity: VisualDensity.compact,
-                                  icon: Icon(
-                                    Icons.label_outline_rounded,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                  onPressed: () =>
-                                      _openRenameLayerSheet(primary),
-                                ),
-                                const SizedBox(width: 4),
-                              ],
-                              Text(
-                                '${(_camera.scale * 100).round()}%',
-                                style: TextStyle(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          );
-                          return Row(
-                            children: [
-                              Icon(
-                                primary != null
-                                    ? Icons.ads_click_rounded
-                                    : Icons.layers_rounded,
-                                color: scheme.primary,
-                                size: 18,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: inlineRect
-                                    ? StackRectFields(
-                                        key: ValueKey(
-                                          'rect_fields_${primary!.id}',
-                                        ),
-                                        childId: primary.id,
-                                        rect: _displayRect(primary),
-                                        scheme: scheme,
-                                        onChanged: (part, value) =>
-                                            _commitRectPart(
-                                              primary.id,
-                                              part,
-                                              value,
-                                            ),
-                                      )
-                                    : Text(
-                                        _statusLabel(primary, selection.length),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: scheme.onSurface,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                              ),
-                              // Кнопки не должны выпихивать строку за край:
-                              // с открытой панелью слоёв на телефоне им
-                              // остаётся треть полосы, поэтому они едут по
-                              // своей горизонтальной ленте.
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth: box.maxWidth * 0.45,
-                                ),
-                                child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: actions,
-                                ),
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                ),
-
-                // Панель выравнивания — пока есть что выравнивать. Поднята
-                // над FAB: на узком телефоне они иначе перекрывались бы.
-                // Правый край — за панелью слоёв, и вся лента скроллится:
-                // кнопок больше, чем ширины экрана телефона.
-                if (selection.isNotEmpty)
-                  Positioned(
-                    left: 16,
-                    right: 16 + panelW,
-                    bottom: 92,
-                    child: _buildAlignBar(scheme, selection.length),
-                  ),
-
-                // FAB
-                Positioned(
-                  bottom: 24,
-                  right: 16 + panelW,
-                  child: Tooltip(
-                    message: tr('Добавить слой: текст, картинка, кнопка…'),
-                    child: FloatingActionButton(
-                      heroTag: 'stack_canvas_add',
-                      onPressed: _addNewItem,
-                      backgroundColor: scheme.primaryContainer,
-                      foregroundColor: scheme.onPrimaryContainer,
-                      child: const Icon(Icons.add_rounded),
-                    ),
-                  ),
-                ),
-
-                // Панель слоёв — поверх всего своего столбца.
-                if (_layersOpen)
-                  Positioned(
-                    right: 0,
-                    top: 0,
-                    bottom: 0,
-                    width: panelW,
-                    child: _buildLayersPanel(scheme),
-                  ),
-              ],
+  Widget _buildViewMenu(ColorScheme scheme) {
+    return PopupMenuButton<String>(
+      tooltip: tr('Вид, масштаб и параметры холста'),
+      onSelected: (value) {
+        switch (value) {
+          case 'fit':
+            _fitStackInView();
+          case 'actual':
+            _zoomToActualSize();
+          case 'selection':
+            _zoomToSelection();
+          case 'grid':
+            setState(() => _gridVisible = !_gridVisible);
+          case 'guides':
+            setState(() => _guidesVisible = !_guidesVisible);
+          case 'gizmo':
+            setState(() => _showAxisGizmo = !_showAxisGizmo);
+          case 'outside':
+            setState(() => _showOutsideCanvas = !_showOutsideCanvas);
+          case 'resize_lock':
+            setState(
+              () => _canvasEdgeResizeUnlocked = !_canvasEdgeResizeUnlocked,
+            );
+          default:
+            if (value.startsWith('step_')) {
+              final step = double.tryParse(value.substring(5));
+              if (step != null) {
+                setState(() {
+                  _gridVisible = true;
+                  _gridStep = step;
+                });
+              }
+            }
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '${(_camera.scale * 100).round()}%',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurface,
+              ),
             ),
-          );
-        },
+            const SizedBox(width: 2),
+            Icon(
+              Icons.arrow_drop_down_rounded,
+              size: 18,
+              color: scheme.onSurfaceVariant,
+            ),
+          ],
+        ),
       ),
+      itemBuilder: (context) => [
+        PopupMenuItem(
+          value: 'fit',
+          child: Row(
+            children: [
+              const Icon(Icons.fit_screen_rounded, size: 18),
+              const SizedBox(width: 10),
+              Expanded(child: Text(tr('Вписать стек (Ctrl+0)'))),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'actual',
+          child: Row(
+            children: [
+              const Icon(Icons.center_focus_strong_rounded, size: 18),
+              const SizedBox(width: 10),
+              Expanded(child: Text(tr('Масштаб 100 % (Ctrl+1)'))),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'selection',
+          enabled: _session.selection.isNotEmpty,
+          child: Row(
+            children: [
+              const Icon(Icons.crop_free_rounded, size: 18),
+              const SizedBox(width: 10),
+              Expanded(child: Text(tr('К выделению (Ctrl+2)'))),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        CheckedPopupMenuItem<String>(
+          value: 'grid',
+          checked: _gridVisible,
+          child: Text(
+            trf('Сетка ({p0} px)', {'p0': _gridStep.round()}),
+          ),
+        ),
+        for (final step in kStackGridSteps)
+          CheckedPopupMenuItem<String>(
+            value: 'step_${step.round()}',
+            checked: _gridVisible && _gridStep == step,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 16),
+              child: Text(trf('Шаг сетки: {p0} px', {'p0': step.round()})),
+            ),
+          ),
+        CheckedPopupMenuItem<String>(
+          value: 'guides',
+          checked: _guidesVisible,
+          child: Text(tr('Линейки и направляющие')),
+        ),
+        CheckedPopupMenuItem<String>(
+          value: 'gizmo',
+          checked: _showAxisGizmo,
+          child: Text(tr('Цветные стрелки осей (X/Y)')),
+        ),
+        CheckedPopupMenuItem<String>(
+          value: 'outside',
+          checked: _showOutsideCanvas,
+          child: Text(tr('Слои за краем холста')),
+        ),
+        CheckedPopupMenuItem<String>(
+          value: 'resize_lock',
+          checked: _canvasEdgeResizeUnlocked,
+          child: Text(tr('Ручной ресайз холста')),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMobileStudioDock(
+    ColorScheme scheme,
+    ContentItem? primary,
+    Set<String> selection,
+  ) {
+    final selectionCount = selection.length;
+    final showAlign =
+        selectionCount > 1
+            ? _mobileSubPanel != _MobileSubPanel.nudge
+            : selectionCount == 1 && _mobileSubPanel == _MobileSubPanel.align;
+    final showNudge =
+        selectionCount > 0 && _mobileSubPanel == _MobileSubPanel.nudge;
+    final singleIndex =
+        primary != null && selectionCount == 1
+            ? _session.indexOf(primary.id)
+            : null;
+
+    return Material(
+      color: scheme.surface.withOpacity(0.98),
+      type: MaterialType.card,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        side: BorderSide(color: scheme.outlineVariant.withOpacity(0.45)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (showAlign)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
+                child: Align(
+                  alignment: Alignment.center,
+                  child: _buildAlignBar(scheme, selectionCount),
+                ),
+              )
+            else if (showNudge)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
+                child: _buildMobileNudgeBar(scheme, primary, selectionCount),
+              ),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (selectionCount == 0) ...[
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.add_rounded,
+                      label: tr('Слой'),
+                      primaryAccent: true,
+                      onTap: _addNewItem,
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.layers_outlined,
+                      label: tr('Влож. стек'),
+                      tooltip: tr('Добавить вложенный стек'),
+                      onTap: () => _addNestedStack(),
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.layers_rounded,
+                      label: tr('Слои'),
+                      onTap: () => setState(() => _layersOpen = true),
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.crop_free_rounded,
+                      label: tr('Рамка'),
+                      active: _marqueeMode,
+                      onTap: () =>
+                          setState(() => _marqueeMode = !_marqueeMode),
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.aspect_ratio_rounded,
+                      label: tr('Холст'),
+                      onTap: _openStackPropsSheet,
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.fit_screen_rounded,
+                      label: tr('Вписать'),
+                      onTap: _fitStackInView,
+                    ),
+                  ] else if (selectionCount == 1 && primary != null) ...[
+                    if (primary.type == 'stack')
+                      _mobileDockAction(
+                        scheme,
+                        icon: Icons.open_in_new_rounded,
+                        label: tr('Внутрь'),
+                        primaryAccent: true,
+                        onTap: () => _enterNestedStack(primary),
+                      ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.settings_outlined,
+                      label: tr('Свойства'),
+                      onTap: () => _openChildPropsSheet(primary),
+                    ),
+                    if (singleIndex != null && primary.type != 'stack')
+                      _mobileDockAction(
+                        scheme,
+                        icon: Icons.edit_outlined,
+                        label: tr('Редакт.'),
+                        onTap: () => _openChildEditor(singleIndex),
+                      ),
+                    if (singleIndex != null)
+                      _mobileDockAction(
+                        scheme,
+                        icon: Icons.bolt_rounded,
+                        label: tr('Триггеры'),
+                        active: _wiringOf(primary).isNotEmpty,
+                        onTap: () => _openChildTriggers(singleIndex),
+                      ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.open_with_rounded,
+                      label: tr('Сдвиг'),
+                      active: _mobileSubPanel == _MobileSubPanel.nudge,
+                      onTap: () => setState(() {
+                        _mobileSubPanel =
+                            _mobileSubPanel == _MobileSubPanel.nudge
+                                ? _MobileSubPanel.none
+                                : _MobileSubPanel.nudge;
+                      }),
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.align_horizontal_center_rounded,
+                      label: tr('Выровнять'),
+                      active: _mobileSubPanel == _MobileSubPanel.align,
+                      onTap: () => setState(() {
+                        _mobileSubPanel =
+                            _mobileSubPanel == _MobileSubPanel.align
+                                ? _MobileSubPanel.none
+                                : _MobileSubPanel.align;
+                      }),
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.copy_rounded,
+                      label: tr('Дубль'),
+                      onTap: () => _session.duplicateSelected(
+                        idFactory: _newChildId,
+                      ),
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.delete_outline_rounded,
+                      label: tr('Удалить'),
+                      destructive: true,
+                      onTap: _session.removeSelected,
+                    ),
+                  ] else ...[
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.align_horizontal_center_rounded,
+                      label: tr('Выровнять'),
+                      active: showAlign,
+                      onTap: () => setState(
+                        () => _mobileSubPanel = _MobileSubPanel.align,
+                      ),
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.open_with_rounded,
+                      label: tr('Сдвиг'),
+                      active: showNudge,
+                      onTap: () => setState(
+                        () => _mobileSubPanel = _MobileSubPanel.nudge,
+                      ),
+                    ),
+                    if (_session.canGroup)
+                      _mobileDockAction(
+                        scheme,
+                        icon: Icons.group_rounded,
+                        label: tr('Группа'),
+                        onTap: _session.groupSelected,
+                      ),
+                    if (_session.canUngroup)
+                      _mobileDockAction(
+                        scheme,
+                        icon: Icons.group_off_rounded,
+                        label: tr('Разгрупп.'),
+                        onTap: _session.ungroupSelected,
+                      ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.copy_rounded,
+                      label: tr('Дубль'),
+                      onTap: () => _session.duplicateSelected(
+                        idFactory: _newChildId,
+                      ),
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.delete_outline_rounded,
+                      label: tr('Удалить'),
+                      destructive: true,
+                      onTap: _session.removeSelected,
+                    ),
+                    _mobileDockAction(
+                      scheme,
+                      icon: Icons.deselect_rounded,
+                      label: tr('Снять'),
+                      onTap: _session.clearSelection,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileNudgeBar(
+    ColorScheme scheme,
+    ContentItem? primary,
+    int selectionCount,
+  ) {
+    final step = _mobileNudgeLarge ? 10.0 : 1.0;
+    Widget dirButton(IconData icon, String tooltip, Offset delta) => IconButton(
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      icon: Icon(icon, size: 20),
+      onPressed: () => _nudgeSelection(delta),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withOpacity(0.92),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: scheme.outlineVariant.withOpacity(0.4)),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            dirButton(
+              Icons.arrow_back_rounded,
+              tr('Сдвинуть влево'),
+              Offset(-step, 0),
+            ),
+            dirButton(
+              Icons.arrow_upward_rounded,
+              tr('Сдвинуть вверх'),
+              Offset(0, -step),
+            ),
+            dirButton(
+              Icons.arrow_downward_rounded,
+              tr('Сдвинуть вниз'),
+              Offset(0, step),
+            ),
+            dirButton(
+              Icons.arrow_forward_rounded,
+              tr('Сдвинуть вправо'),
+              Offset(step, 0),
+            ),
+            const SizedBox(width: 4),
+            ChoiceChip(
+              visualDensity: VisualDensity.compact,
+              label: Text('${step.round()} px'),
+              selected: _mobileNudgeLarge,
+              onSelected: (_) =>
+                  setState(() => _mobileNudgeLarge = !_mobileNudgeLarge),
+            ),
+            if (primary != null && selectionCount == 1) ...[
+              const SizedBox(width: 6),
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                label: Text(tr('Точно')),
+                onPressed: () => _openChildPropsSheet(primary),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _mobileDockAction(
+    ColorScheme scheme, {
+    required IconData icon,
+    required String label,
+    String? tooltip,
+    VoidCallback? onTap,
+    bool active = false,
+    bool primaryAccent = false,
+    bool destructive = false,
+  }) {
+    final bg = primaryAccent
+        ? scheme.primary
+        : active
+        ? scheme.primaryContainer
+        : Colors.transparent;
+    final fg = primaryAccent
+        ? scheme.onPrimary
+        : destructive
+        ? scheme.error
+        : active
+        ? scheme.onPrimaryContainer
+        : scheme.onSurface;
+    final child = InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        constraints: const BoxConstraints(minWidth: 58),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 19, color: fg),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight:
+                    primaryAccent || active ? FontWeight.w700 : FontWeight.w500,
+                color: fg,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (tooltip == null) return Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: child);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Tooltip(message: tooltip, child: child),
+    );
+  }
+
+  Widget _buildDesktopInspector(
+    ColorScheme scheme,
+    ContentItem? primary,
+    int selectionCount,
+  ) {
+    return Material(
+      color: scheme.surface.withOpacity(0.97),
+      type: MaterialType.card,
+      shape: Border(
+        left: BorderSide(color: scheme.outlineVariant.withOpacity(0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 10, 8, 8),
+            child: SegmentedButton<int>(
+              showSelectedIcon: false,
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              segments: [
+                ButtonSegment(value: 0, label: Text(tr('Слой'))),
+                ButtonSegment(value: 1, label: Text(tr('Действия'))),
+                ButtonSegment(value: 2, label: Text(tr('Холст'))),
+              ],
+              selected: {_inspectorTab},
+              onSelectionChanged: (s) =>
+                  setState(() => _inspectorTab = s.first),
+            ),
+          ),
+          Divider(height: 1, color: scheme.outlineVariant.withOpacity(0.35)),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+              child: switch (_inspectorTab) {
+                0 => _buildInspectorLayerTab(scheme, primary, selectionCount),
+                1 => _buildInspectorActionsTab(scheme, primary, selectionCount),
+                _ => _buildStackDocPropsEditor(),
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInspectorLayerTab(
+    ColorScheme scheme,
+    ContentItem? primary,
+    int selectionCount,
+  ) {
+    if (primary == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            tr('Слой не выбран'),
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            tr('Выберите объект на холсте или в списке слоёв слева, либо переключитесь на вкладку «Холст» для настройки рамки и фона.'),
+            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _addNewItem,
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: Text(tr('Добавить слой')),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _addNestedStack(),
+                icon: const Icon(Icons.layers_outlined, size: 18),
+                label: Text(tr('Вложенный стек')),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+    if (selectionCount > 1) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            trf('Выделено слоёв: {p0}', {'p0': selectionCount}),
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            tr('Используйте панель выравнивания внизу холста или сгруппируйте слои.'),
+            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (_session.canGroup)
+                FilledButton.tonalIcon(
+                  onPressed: _session.groupSelected,
+                  icon: const Icon(Icons.group_rounded, size: 18),
+                  label: Text(tr('Сгруппировать')),
+                ),
+              if (_session.canUngroup)
+                OutlinedButton.icon(
+                  onPressed: _session.ungroupSelected,
+                  icon: const Icon(Icons.group_off_rounded, size: 18),
+                  label: Text(tr('Разгруппировать')),
+                ),
+              if (_session.selectedGroupName != null)
+                OutlinedButton.icon(
+                  onPressed: () =>
+                      _openRenameGroupSheet(_session.selectedGroupName!),
+                  icon: const Icon(
+                    Icons.drive_file_rename_outline_rounded,
+                    size: 18,
+                  ),
+                  label: Text(tr('Имя группы')),
+                ),
+            ],
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => _openRenameLayerSheet(primary),
+                icon: const Icon(Icons.label_outline_rounded, size: 16),
+                label: Text(
+                  _layerLabel(primary),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            IconButton(
+              tooltip: tr('Редактировать содержимое'),
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              onPressed: () {
+                if (primary.type == 'stack') {
+                  _enterNestedStack(primary);
+                } else {
+                  final idx = _session.indexOf(primary.id);
+                  if (idx != null) _openChildEditor(idx);
+                }
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        _buildChildPropsEditor(primary),
+      ],
+    );
+  }
+
+  Widget _buildInspectorActionsTab(
+    ColorScheme scheme,
+    ContentItem? primary,
+    int selectionCount,
+  ) {
+    if (primary == null || selectionCount != 1) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            tr('Скрипты и переходы'),
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            tr('Выберите один слой, чтобы настроить обработчики событий и переход к другой ноде.'),
+            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+          ),
+        ],
+      );
+    }
+    final idx = _session.indexOf(primary.id);
+    final wiring = _wiringOf(primary);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          trf('{p0} · действия', {'p0': _layerLabel(primary)}),
+          style: TextStyle(
+            color: scheme.onSurface,
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (idx != null)
+          TriggerSlotButtons(
+            item: primary,
+            compact: false,
+            warningTooltip: stackChildPressWarning(
+              stack: _stackItem,
+              child: primary,
+            ),
+            onSlotTap: (slot) => _itemHelper.onTriggerSlotTap(idx, slot),
+            onSettings: () => _openChildTriggers(idx),
+          ),
+        const SizedBox(height: 12),
+        if (idx != null)
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              onPressed: () => _openChildTriggers(idx),
+              icon: const Icon(Icons.bolt_rounded, size: 18),
+              label: Text(tr('Настроить триггеры и переход')),
+            ),
+          ),
+        if (wiring.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(
+            tr('Активные привязки:'),
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final w in wiring)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(w, style: const TextStyle(fontSize: 11)),
+                ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 
@@ -4750,6 +4753,8 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
         return Icons.table_rows_rounded;
       case 'column':
         return Icons.view_column_rounded;
+      case 'stack':
+        return Icons.layers_outlined;
       case 'modal':
         return Icons.crop_square_rounded;
       case 'timer':
@@ -4766,92 +4771,194 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
     }
   }
 
-  Widget _buildLayersPanel(ColorScheme scheme) {
-    // Передний план — сверху списка, как в Figma: z-порядок в обратную сторону.
-    final layers = _children.reversed.toList();
-    // Потерянные слои считаем один раз на сборку панели: строка-подсказка
-    // важнее, чем четыре значка, разбросанных по списку.
-    final lostCount = layers
-        .where((child) => _layerLostReason(child) != null)
-        .length;
-    // Material, а не Container с фоном: ListTile рисует выделение и чернила
-    // на ближайшем Material, и декорированный фон съел бы их.
-    return Material(
-      color: scheme.surface.withOpacity(0.97),
-      type: MaterialType.card,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(color: scheme.outlineVariant.withOpacity(0.5)),
+  List<String> get _visibleEmptyFolders {
+    final occupied = _session.folderNames;
+    return [
+      for (final f in _emptyFolders)
+        if (!occupied.contains(f)) f,
+    ];
+  }
+
+  List<String> get _allFolderNames {
+    final out = <String>[..._emptyFolders];
+    for (final f in _session.folderNames) {
+      if (!out.contains(f)) out.add(f);
+    }
+    return out;
+  }
+
+  Future<String?> _askFolderNameDialog({
+    required String title,
+    required String initial,
+    required String confirmLabel,
+  }) async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => _FolderNameDialog(
+        title: title,
+        initial: initial,
+        confirmLabel: confirmLabel,
       ),
-      child: SafeArea(
+    );
+    if (result == null || result.isEmpty) return null;
+    return result;
+  }
+
+  Future<void> _createFolderFlow({Set<String>? initialIds}) async {
+    final suggested = _session.nextFolderName(extra: _emptyFolders.toSet());
+    final name = await _askFolderNameDialog(
+      title: tr('Новая папка слоёв'),
+      initial: suggested,
+      confirmLabel: tr('Создать'),
+    );
+    if (!mounted || name == null) return;
+    final targetIds = initialIds ?? _session.selection;
+    if (targetIds.isNotEmpty) {
+      _session.moveLayersToFolder(targetIds, name);
+      setState(() => _emptyFolders.remove(name));
+    } else {
+      setState(() {
+        if (!_emptyFolders.contains(name) && !_session.folderNames.contains(name)) {
+          _emptyFolders.insert(0, name);
+        }
+      });
+    }
+  }
+
+  Future<void> _renameFolderFlow(String from) async {
+    final name = await _askFolderNameDialog(
+      title: tr('Переименовать папку'),
+      initial: from,
+      confirmLabel: tr('Переименовать'),
+    );
+    if (!mounted || name == null || name == from) return;
+    if (_session.folderNames.contains(from)) {
+      _session.renameFolder(from, name);
+      setState(() => _emptyFolders.remove(from));
+    } else {
+      setState(() {
+        final idx = _emptyFolders.indexOf(from);
+        if (idx >= 0) {
+          _emptyFolders.removeAt(idx);
+          if (!_emptyFolders.contains(name) && !_session.folderNames.contains(name)) {
+            _emptyFolders.insert(idx, name);
+          }
+        }
+      });
+    }
+  }
+
+  void _dissolveFolder(String folder) {
+    setState(() => _emptyFolders.remove(folder));
+    _session.dissolveFolder(folder);
+  }
+
+  Future<void> _moveChildToFolderFlow(ContentItem child) async {
+    final scheme = Theme.of(context).colorScheme;
+    final folders = _allFolderNames;
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 4, 4),
-              child: Row(
-                children: [
-                  Icon(Icons.layers_rounded, size: 18, color: scheme.primary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      trf('Слои · {p0}', {'p0': layers.length}),
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: tr('Закрыть панель слоёв'),
-                    iconSize: 18,
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(
-                      Icons.close_rounded,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    onPressed: () => setState(() => _layersOpen = false),
-                  ),
-                ],
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text(
+                trf('Папка для «{p0}»', {'p0': _layerLabel(child)}),
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-            if (lostCount > 0)
-              Padding(
-                key: const ValueKey('layers_lost_hint'),
-                padding: const EdgeInsets.fromLTRB(16, 0, 12, 6),
-                child: Text(
-                  trf('{lostCount} {p0} не видно на холсте — тап по красному значку в строке вернёт слой в центр', {'lostCount': lostCount, 'p0': _layerWord(lostCount)}),
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: const Color(0xFFE53935),
-                  ),
-                ),
+            if (child.folderName != null)
+              ListTile(
+                leading: const Icon(Icons.folder_off_outlined),
+                title: Text(tr('Убрать из папки (в корень)')),
+                onTap: () => Navigator.pop(ctx, ''),
               ),
-            if (layers.isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  tr('В стеке пока нет объектов.'),
-                  style: TextStyle(color: scheme.onSurfaceVariant),
+            for (final folder in folders)
+              ListTile(
+                leading: Icon(
+                  child.folderName == folder
+                      ? Icons.folder_rounded
+                      : Icons.folder_outlined,
+                  color: const Color(0xFFFFB74D),
                 ),
-              )
-            else
-              Expanded(
-                child: ReorderableListView.builder(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  itemCount: layers.length,
-                  // Дефолтный грип ReorderableListView лёг бы перед иконкой
-                  // типа и съел бы ширину подписи: в панели 180 px и так
-                  // четыре кнопки. Порядок меняют долгим нажатием на строку.
-                  buildDefaultDragHandles: false,
-                  onReorderItem: _onLayerReorder,
-                  itemBuilder: (context, i) =>
-                      _buildLayerRow(scheme, layers[i], i, layers.length),
-                ),
+                title: Text(folder),
+                trailing: child.folderName == folder
+                    ? Icon(Icons.check_rounded, color: scheme.primary)
+                    : null,
+                onTap: () => Navigator.pop(ctx, folder),
               ),
+            ListTile(
+              leading: Icon(
+                Icons.create_new_folder_outlined,
+                color: scheme.primary,
+              ),
+              title: Text(
+                tr('Новая папка…'),
+                style: TextStyle(color: scheme.primary),
+              ),
+              onTap: () => Navigator.pop(ctx, '__new__'),
+            ),
           ],
         ),
       ),
+    );
+    if (!mounted || selected == null) return;
+    if (selected == '__new__') {
+      await _createFolderFlow(initialIds: {child.id});
+      return;
+    }
+    if (selected.isEmpty) {
+      _session.setLayerFolder(child.id, null);
+    } else {
+      _session.setLayerFolder(child.id, selected);
+      setState(() => _emptyFolders.remove(selected));
+    }
+  }
+
+  Widget _buildLayersPanel(ColorScheme scheme, {bool isBottomSheet = false}) {
+    return StackCanvasLayersPanel(
+      children: _children,
+      isSelected: _session.isSelected,
+      labelOf: _layerLabel,
+      iconOf: _layerIcon,
+      wiringOf: _wiringOf,
+      lostReasonOf: _layerLostReason,
+      layerWord: _layerWord,
+      emptyFolders: _visibleEmptyFolders,
+      selectedIds: _session.selection,
+      onSelect: (id) => _session.select(id),
+      onReorder: _onLayerReorder,
+      onToggleLock: _toggleChildLocked,
+      onToggleHidden: _toggleChildHidden,
+      onMoveOrder: (id, {required forward}) =>
+          _session.moveChild(id, forward: forward),
+      onRestoreLost: _restoreLayerGeometry,
+      onEnterNestedStack: _enterNestedStack,
+      onAddNestedStack: () => _addNestedStack(),
+      onAddLayer: isBottomSheet ? _addNewItem : null,
+      onAddFolder: () => _createFolderFlow(),
+      onRenameFolder: _renameFolderFlow,
+      onDissolveFolder: _dissolveFolder,
+      onToggleFolderHidden: (folder, hidden) =>
+          _session.setFolderHidden(folder, hidden),
+      onToggleFolderLocked: (folder, locked) =>
+          _session.setFolderLocked(folder, locked),
+      onAssignSelectedToFolder: (folder) {
+        if (_session.moveLayersToFolder(_session.selection, folder)) {
+          setState(() => _emptyFolders.remove(folder));
+        }
+      },
+      onMoveChildToFolder: _moveChildToFolderFlow,
+      isBottomSheet: isBottomSheet,
+      onClose: () => setState(() => _layersOpen = false),
     );
   }
 
@@ -4868,47 +4975,6 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       _stackItem.copyWith(children: order.reversed.toList()),
       kind: StackEditKind.reorder,
       label: tr('порядок слоёв'),
-    );
-  }
-
-  /// Значок типа слоя; поверх — молния, если на слое висит скрипт или переход,
-  /// и красный треугольник, если слой уехал в никуда.
-  /// В строке и так четыре кнопки, поэтому не новая колонка, а наложение.
-  Widget _layerLeading(
-    ContentItem child, {
-    required ColorScheme scheme,
-    required bool selected,
-    required Color muted,
-  }) {
-    final icon = Icon(
-      _layerIcon(child.type),
-      size: 18,
-      color: selected ? scheme.primary : muted,
-    );
-    final wiring = _wiringOf(child);
-    final lost = _layerLostReason(child);
-    if (wiring.isEmpty && lost == null) return icon;
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        icon,
-        if (wiring.isNotEmpty)
-          Positioned(
-            right: -3,
-            bottom: -3,
-            child: Tooltip(
-              key: ValueKey('layer_wiring_${child.id}'),
-              message: trf('На слое действие: {p0}', {'p0': wiring.join(' · ')}),
-              child: _wiringBadge(child, size: 11),
-            ),
-          ),
-        if (lost != null)
-          Positioned(
-            left: -3,
-            top: -3,
-            child: _lostLayerBadge(child, reason: lost),
-          ),
-      ],
     );
   }
 
@@ -4940,31 +5006,6 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   /// «1 слой не видно», «2 слоя», «5 слоёв».
   static String _layerWord(int n) => trp(['слой', 'слоя', 'слоёв'], n);
 
-  /// Значок «слоя нет в кадре»: тап — вернуть размер и посадить в центр.
-  Widget _lostLayerBadge(ContentItem child, {required String reason}) {
-    return Tooltip(
-      key: ValueKey('layer_lost_${child.id}'),
-      waitDuration: const Duration(milliseconds: 300),
-      message:
-          trf('Слоя не видно на холсте: {reason}. Тап по значку — разместить по центру холста.', {'reason': reason}),
-      child: InkWell(
-        key: ValueKey('layer_lost_tap_${child.id}'),
-        onTap: () => _restoreLayerGeometry(child.id),
-        customBorder: const CircleBorder(),
-        child: SizedBox.square(
-          dimension: 18,
-          child: Center(
-            child: Icon(
-              Icons.error_rounded,
-              size: 14,
-              color: const Color(0xFFE53935),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   /// Лечение потерянного слоя: те же габариты, что у только что созданного, и
   /// центр холста. Якоря не трогаем — `stackChildWithRect` пересчитывает
   /// только offset'ы, поэтому слой с `anchor=1` останется прижат к правому
@@ -4987,113 +5028,6 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       label: tr('разместить слой'),
     );
     _session.select(id);
-  }
-
-  Widget _buildLayerRow(
-    ColorScheme scheme,
-    ContentItem child,
-    int index,
-    int count,
-  ) {
-    final selected = _session.isSelected(child.id);
-    final muted = child.isHidden ? scheme.outline : scheme.onSurfaceVariant;
-    return ReorderableDelayedDragStartListener(
-      key: ValueKey(child.id),
-      index: index,
-      child: ListTile(
-        dense: true,
-        minLeadingWidth: 20,
-        // Поле подписи и так между иконкой типа и четырьмя кнопками;
-        // дефолтные 16 px по краям съедали бы её на телефоне.
-        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-        selected: selected,
-        selectedTileColor: scheme.primaryContainer.withOpacity(0.24),
-        onTap: () => _session.select(child.id),
-        leading: _layerLeading(
-          child,
-          scheme: scheme,
-          selected: selected,
-          muted: muted,
-        ),
-        title: Text(
-          _layerLabel(child),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 13, color: muted),
-        ),
-        // Имя группы — чтобы было видно, какие слои по клику сойдутся вместе.
-        subtitle: child.groupName == null
-            ? null
-            : Text(
-                child.groupName!,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10,
-                  color: selected ? scheme.primary : scheme.outline,
-                ),
-              ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _layerAction(
-              tooltip: child.locked
-                  ? tr('Разблокировать слой: его снова можно выделить')
-                  : tr('Заблокировать слой: не выделяется тапом, рамкой и Ctrl+A'),
-              icon: child.locked ? Icons.lock_rounded : Icons.lock_open_rounded,
-              color: child.locked ? scheme.primary : muted,
-              onPressed: () => _toggleChildLocked(child),
-            ),
-            _layerAction(
-              tooltip: child.isHidden ? tr('Показать слой') : tr('Скрыть слой'),
-              icon: child.isHidden
-                  ? Icons.visibility_off_rounded
-                  : Icons.visibility_rounded,
-              color: muted,
-              onPressed: () => _toggleChildHidden(child),
-            ),
-            _layerAction(
-              tooltip: tr('На слой выше'),
-              icon: Icons.arrow_upward_rounded,
-              color: muted,
-              onPressed: index > 0
-                  ? () => _session.moveChild(child.id, forward: true)
-                  : null,
-            ),
-            _layerAction(
-              tooltip: tr('На слой ниже'),
-              icon: Icons.arrow_downward_rounded,
-              color: muted,
-              onPressed: index < count - 1
-                  ? () => _session.moveChild(child.id, forward: false)
-                  : null,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Кнопка слоя в панели. `IconButton` для этого не годится: у него
-  /// минимальная площадка 48 px, и четыре такие кнопки в панели на 200 px не
-  /// влезают — ListTile тогда ругается, что «хвост» съел всю ширину строки.
-  /// Здесь ровно 24 px на кнопку, а подпись слоя важнее чернил под пальцем.
-  Widget _layerAction({
-    required String tooltip,
-    required IconData icon,
-    required Color color,
-    VoidCallback? onPressed,
-  }) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onPressed,
-        child: SizedBox.square(
-          dimension: 24,
-          child: Center(child: Icon(icon, size: 17, color: color)),
-        ),
-      ),
-    );
   }
 
   // ── Действие слоя ────────────────────────────────────────────────
@@ -5221,9 +5155,58 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       case 'row':
       case 'column':
         return _buildContainerWidget(child);
+      case 'stack':
+        return _buildNestedStackPreview(child);
       default:
         return _buildGenericWidget(child);
     }
+  }
+
+  Widget _buildNestedStackPreview(ContentItem child) {
+    final empty =
+        (child.children ?? const []).isEmpty &&
+        child.backgroundColor == null &&
+        !child.hasStackBackgroundImage;
+    final preview = IgnorePointer(
+      child: GameStackWidget(
+        item: child,
+        questId: widget.questId,
+        onInteract: (_) {},
+        onInputSubmitted: (_, _) {},
+        onComplete: () {},
+        onTransition: (_) {},
+        onNavigateToNode: (_) {},
+        parentIsInteractable: true,
+        imageRoundedCornersOverride: _roundImages,
+      ),
+    );
+    if (!empty) return preview;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0x332C3548),
+        borderRadius: BorderRadius.circular(child.borderRadius ?? 8),
+        border: Border.all(
+          color: const Color(0xFF7AA8FF).withValues(alpha: 0.7),
+        ),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          preview,
+          Center(
+            child: Text(
+              '# ${child.layerName?.trim().isNotEmpty == true ? child.layerName!.trim() : tr('Вложенный стек')}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Color(0xFFAEC8FF),
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   // ── Ручки resize (4 угла) ───────────────────────────────────────
@@ -5283,7 +5266,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
   /// объекта ручка должна лежать на углу картинки, иначе она висит над
   /// пустотой, а жест тянет не то, что видно.
   List<Widget> _resizeHandles({
-    required _BoxAnchors anchors,
+    required StackBoxAnchors anchors,
     required ColorScheme scheme,
     required String prefix,
     required void Function(Offset stackPos, StackChildDragMode mode) onStart,
@@ -5304,6 +5287,116 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       handle(anchors.tr, StackChildDragMode.resizeTR),
       handle(anchors.bl, StackChildDragMode.resizeBL),
       handle(anchors.br, StackChildDragMode.resizeBR),
+    ];
+  }
+
+  /// Цветные стрелки перемещения на холсте (Красная X, Зелёная Y, Синяя XY).
+  /// Выводятся до ручек ресайза, чтобы угловые и краевые ручки всегда имели
+  /// приоритет захвата.
+  List<Widget> _buildMoveGizmo(ContentItem primary, int selectionCount) {
+    final Offset center;
+    if (selectionCount == 1) {
+      center = _anchorsOf(primary).center;
+    } else {
+      final group = _groupRect;
+      if (group != null) {
+        center = Rect.fromPoints(
+          _stackToScreen(group.topLeft),
+          _stackToScreen(group.bottomRight),
+        ).center;
+      } else {
+        final union = unionOfChildren(
+          children: [
+            for (final c in _children)
+              if (_session.selection.contains(c.id)) c,
+          ],
+          width: _canvasWidth,
+          height: _stackHeight,
+        );
+        if (union == null) return const [];
+        center = Rect.fromPoints(
+          _stackToScreen(union.topLeft),
+          _stackToScreen(union.bottomRight),
+        ).center;
+      }
+    }
+
+    Widget gizmoArrow({
+      required String keyName,
+      required Offset vector,
+      required Offset boxCenterOffset,
+      required Size hitSize,
+      required Color color,
+      required MouseCursor cursor,
+      required String tooltip,
+      Axis? lockAxis,
+    }) {
+      final boxCenter = center + boxCenterOffset;
+      final isActive =
+          _dragIds.isNotEmpty &&
+          _dragMode == StackChildDragMode.move &&
+          _dragLockedAxis == lockAxis;
+      return Positioned(
+        key: ValueKey(keyName),
+        left: boxCenter.dx - hitSize.width / 2,
+        top: boxCenter.dy - hitSize.height / 2,
+        width: hitSize.width,
+        height: hitSize.height,
+        child: Tooltip(
+          message: tooltip,
+          child: MouseRegion(
+            cursor: cursor,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (d) => _startDrag(
+                primary,
+                _screenToStack(d.globalPosition),
+                StackChildDragMode.move,
+                lockAxis: lockAxis,
+                duplicate: HardwareKeyboard.instance.isAltPressed,
+              ),
+              onPanUpdate: (d) {
+                setState(() {
+                  _dragCurrentPos = _screenToStack(d.globalPosition);
+                  _updateDragDelta();
+                });
+              },
+              onPanEnd: (_) => _endDrag(),
+              onPanCancel: _endDrag,
+              child: CustomPaint(
+                painter: StackGizmoArrowPainter(
+                  vector: vector,
+                  color: color,
+                  active: isActive,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return [
+      gizmoArrow(
+        keyName: 'gizmo_x',
+        vector: const Offset(34, 0),
+        boxCenterOffset: const Offset(27, 0),
+        hitSize: const Size(38, 24),
+        color: const Color(0xFFFF5252),
+        cursor: SystemMouseCursors.resizeLeftRight,
+        tooltip: tr('Красная стрелка: сдвиг только по оси X'),
+        lockAxis: Axis.horizontal,
+      ),
+      gizmoArrow(
+        keyName: 'gizmo_y',
+        vector: const Offset(0, 34),
+        boxCenterOffset: const Offset(0, 27),
+        hitSize: const Size(24, 38),
+        color: const Color(0xFF66BB6A),
+        cursor: SystemMouseCursors.resizeUpDown,
+        tooltip: tr('Зелёная стрелка: сдвиг только по оси Y'),
+        lockAxis: Axis.vertical,
+      ),
     ];
   }
 
@@ -5340,7 +5433,7 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
         ),
       ),
       ..._resizeHandles(
-        anchors: _BoxAnchors.ofRect(screen),
+        anchors: StackBoxAnchors.ofRect(screen),
         scheme: scheme,
         prefix: 'group_handle_',
         onStart: (pos, mode) => _startGroupResize(pos, mode),
@@ -5438,10 +5531,10 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
       height: bounds.height,
       child: IgnorePointer(
         child: CustomPaint(
-          painter: _StemPainter(
+          painter: StackStemPainter(
             from: from - bounds.topLeft,
             to: to - bounds.topLeft,
-            color: scheme.primary.withOpacity(0.7),
+            color: scheme.primary.withValues(alpha: 0.7),
           ),
         ),
       ),
@@ -5732,6 +5825,8 @@ class _StackCanvasScreenState extends ConsumerState<StackCanvasScreen> {
         return tr('Ряд');
       case 'column':
         return tr('Колонка');
+      case 'stack':
+        return tr('Стек');
       case 'modal':
         return tr('Окно');
       case 'plugin':
@@ -5819,712 +5914,1695 @@ class _NameSheetState extends State<_NameSheet> {
   }
 }
 
-// ================================================================
-// Служебный слой канваса: линии прилипания и рамка выделения.
-// Рисуется внутри SizedBox(720×stackHeight), то есть в координатах
-// стека — масштаб и pan до него доносит родительский Transform.
-// ================================================================
+String _stackNum(double v) => v.round().toString();
 
-/// Углы бокса в координатах оверлея — те, что остались после масштаба и
-/// поворота, то есть там, где картинка на канвасе. Из них считают ручки,
-/// ножку поворота и её хит-область.
-class _BoxAnchors {
-  const _BoxAnchors(this.tl, this.tr, this.br, this.bl);
+double _stackPct(double v) => (v * 100).round().toDouble().clamp(0.0, 100.0);
 
-  factory _BoxAnchors.ofRect(Rect r) =>
-      _BoxAnchors(r.topLeft, r.topRight, r.bottomRight, r.bottomLeft);
+double _stackScalePct(double v) => (v * 100).round().toDouble().clamp(
+  kStackScaleMinPercent.toDouble(),
+  kStackScaleMaxPercent.toDouble(),
+);
 
-  final Offset tl;
-  final Offset tr;
-  final Offset br;
-  final Offset bl;
-
-  Offset get leftMid => Offset.lerp(tl, bl, 0.5)!;
-  Offset get rightMid => Offset.lerp(tr, br, 0.5)!;
-  Offset get topMid => Offset.lerp(tl, tr, 0.5)!;
-  Offset get bottomMid => Offset.lerp(bl, br, 0.5)!;
-  Offset get center => (tl + tr + br + bl) / 4;
-
-  /// «Наружу» от верхнего края — по этому вектору растёт ножка ручки поворота.
-  /// У бокса нулевой высоты направления нет, берём вертикаль.
-  Offset get up {
-    final d = topMid - center;
-    return d.distance > 1e-6 ? d / d.distance : const Offset(0, -1);
-  }
-}
-
-/// Отрезок-ножка под ручкой поворота.
-class _StemPainter extends CustomPainter {
-  const _StemPainter({
-    required this.from,
-    required this.to,
-    required this.color,
-  });
-
-  final Offset from;
-  final Offset to;
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawLine(
-      from,
-      to,
-      Paint()
-        ..color = color
-        ..strokeWidth = 1
-        ..strokeCap = StrokeCap.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_StemPainter old) =>
-      old.from != from || old.to != to || old.color != color;
-}
-
-class _OverlayPainter extends CustomPainter {
-  final List<double> guideX;
-  final List<double> guideY;
-
-  /// Зазоры вокруг тащимого объекта: подписанные отрезки от края до края, как
-  /// в Figma. Без них «попасть в 16 px между двумя плашками» — работа вслепую.
-  final List<StackMeasure> measures;
-  final Rect? marquee;
-
-  /// Объект под курсором: тонкая обводка, чтобы было видно, что возьмётся по
-  /// клику, пока не кликнули. Обводится тот же бокс, что рисует
-  /// `paintStackChildBox`, — с масштабом и поворотом.
-  final Rect? hover;
-  final double hoverRotation;
-  final double hoverScale;
-  final Color accent;
-
-  /// Зум, с которым этот слой реально попадает на экран: линии рисуются не
-  /// экраном, а масштабированным Transform, поэтому их толщину делим на зум —
-  /// иначе при 25% guide превращается в полпикселя и исчезает.
-  final double zoom;
-
-  /// Alt+рамка вычитает из выделения: предпросмотр затемняет попавшие под
-  /// рамку объекты белым, чтобы режим читался до отпускания пальца.
-  final bool marqueeSubtract;
-
-  _OverlayPainter({
-    required this.guideX,
-    required this.guideY,
-    this.measures = const [],
-    required this.marquee,
-    this.hover,
-    this.hoverRotation = 0,
-    this.hoverScale = 1,
-    this.marqueeSubtract = false,
-    required this.accent,
-    required this.zoom,
-  });
-
-  double get _hairline => zoom > 0 && zoom.isFinite ? 1 / zoom : 1;
-
-  /// Толщина и кегль служебной графики: задаём в экранных px, потому что этот
-  /// слой попадает на экран через Transform — иначе при 25% зума подпись
-  /// превратилась бы в кашу, а при 400% — в гигантскую плашку.
-  double _px(double screenPx) => screenPx * _hairline;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final hovered = hover;
-    if (hovered != null) {
-      final paint = Paint()
-        ..color = accent.withOpacity(0.55)
-        ..strokeWidth = _hairline
-        ..style = PaintingStyle.stroke;
-      if (hoverRotation == 0 && hoverScale == 1) {
-        canvas.drawRect(hovered, paint);
-      } else {
-        // Те же два трансформация вокруг центра, что и у картинки: обводка
-        // обязана облегать нарисованный объект, а не его модельный бокс.
-        final s = hoverScale > 0 && hoverScale.isFinite ? hoverScale : 1.0;
-        paint.strokeWidth = _hairline / s;
-        canvas.save();
-        canvas.translate(hovered.center.dx, hovered.center.dy);
-        canvas.rotate(hoverRotation * math.pi / 180);
-        canvas.scale(s);
-        canvas.drawRect(
-          Rect.fromLTWH(
-            -hovered.width / 2,
-            -hovered.height / 2,
-            hovered.width,
-            hovered.height,
+Widget _stackLabeledNumField(
+  ColorScheme scheme, {
+  required String label,
+  required TextEditingController controller,
+  required FocusNode focusNode,
+  required VoidCallback onCommit,
+}) {
+  return SizedBox(
+    height: 44,
+    child: TextField(
+      controller: controller,
+      focusNode: focusNode,
+      textAlign: TextAlign.end,
+      keyboardType: const TextInputType.numberWithOptions(
+        signed: true,
+        decimal: true,
+      ),
+      textInputAction: TextInputAction.done,
+      inputFormatters: [
+        FilteringTextInputFormatter.allow(RegExp(r'[0-9.,\-]')),
+      ],
+      style: TextStyle(
+        color: scheme.onSurface,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w500,
+      ),
+      onSubmitted: (_) => onCommit(),
+      decoration: InputDecoration(
+        isDense: true,
+        filled: true,
+        fillColor: scheme.surfaceContainerHigh.withValues(alpha: 0.45),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 10,
+        ),
+        labelText: label,
+        labelStyle: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.5),
           ),
-          paint,
-        );
-        canvas.restore();
-      }
-    }
-    if (marquee != null) {
-      final subtract = marqueeSubtract;
-      canvas.drawRect(
-        marquee!,
-        Paint()
-          ..color = Color.alphaBlend(
-            const Color(0xFFFFFFFF).withOpacity(subtract ? 0.35 : 0.0),
-            accent.withOpacity(0.12),
-          )
-          ..style = PaintingStyle.fill,
-      );
-      canvas.drawRect(
-        marquee!,
-        Paint()
-          ..color = subtract ? const Color(0xFFBDBDBD) : accent
-          ..strokeWidth = _hairline
-          ..style = PaintingStyle.stroke,
-      );
-    }
-    final guidePaint = Paint()
-      ..color = const Color(0xFFFF5252)
-      ..strokeWidth = _hairline;
-    for (final x in guideX) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), guidePaint);
-    }
-    for (final y in guideY) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), guidePaint);
-    }
-    for (final m in measures) {
-      _paintMeasure(canvas, m);
-    }
-  }
-
-  /// Отрезок зазора с засечками на концах и подписью по середине.
-  void _paintMeasure(Canvas canvas, StackMeasure m) {
-    const color = Color(0xFFFFAB40);
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = _px(1);
-    final cap = _px(4);
-    if (m.horizontal) {
-      canvas.drawLine(Offset(m.from, m.line), Offset(m.to, m.line), paint);
-      for (final x in [m.from, m.to]) {
-        canvas.drawLine(
-          Offset(x, m.line - cap),
-          Offset(x, m.line + cap),
-          paint,
-        );
-      }
-    } else {
-      canvas.drawLine(Offset(m.line, m.from), Offset(m.line, m.to), paint);
-      for (final y in [m.from, m.to]) {
-        canvas.drawLine(
-          Offset(m.line - cap, y),
-          Offset(m.line + cap, y),
-          paint,
-        );
-      }
-    }
-    final label = TextPainter(
-      text: TextSpan(
-        text: m.gap.round().toString(),
-        style: TextStyle(
-          color: const Color(0xFF1C1B1F),
-          fontSize: _px(11),
-          fontWeight: FontWeight.w600,
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: BorderSide(color: scheme.primary, width: 1.4),
         ),
       ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final pad = _px(2.5);
-    final center = m.horizontal
-        ? Offset((m.from + m.to) / 2, m.line)
-        : Offset(m.line, (m.from + m.to) / 2);
-    final background = Rect.fromCenter(
-      center: center,
-      width: label.width + pad * 2,
-      height: label.height + pad * 2,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(background, Radius.circular(_px(3))),
-      Paint()..color = color,
-    );
-    label.paint(canvas, background.topLeft + Offset(pad, pad));
+    ),
+  );
+}
+
+class _StackChildPropsView extends StatefulWidget {
+  const _StackChildPropsView({
+    super.key,
+    required this.child,
+    required this.canvasWidth,
+    required this.stackHeight,
+    required this.session,
+    required this.resourceLabel,
+    required this.typeLabel,
+    required this.pickImageResource,
+    required this.editResourceExpr,
+    required this.commitChildImage,
+    required this.commitChildResourceExpr,
+    required this.commitRectPart,
+    required this.onMoveToFolder,
+    required this.onEnterNestedStack,
+  });
+
+  final ContentItem child;
+  final double canvasWidth;
+  final double stackHeight;
+  final StackCanvasSession session;
+  final String? Function(String?) resourceLabel;
+  final String Function(String) typeLabel;
+  final Future<String?> Function() pickImageResource;
+  final Future<String?> Function(String current) editResourceExpr;
+  final void Function(String id, String path) commitChildImage;
+  final void Function(String id, String? expr) commitChildResourceExpr;
+  final void Function(String id, StackRectPart part, double value)
+  commitRectPart;
+  final void Function(ContentItem child) onMoveToFolder;
+  final void Function(ContentItem child) onEnterNestedStack;
+
+  @override
+  State<_StackChildPropsView> createState() => _StackChildPropsViewState();
+}
+
+class _StackChildPropsViewState extends State<_StackChildPropsView> {
+  late final Map<StackRectPart, TextEditingController> _rectControllers;
+  late final Map<StackRectPart, FocusNode> _rectFocusNodes;
+  late final Map<String, TextEditingController> _valueControllers;
+  late final Map<String, FocusNode> _valueNodes;
+  late final TextEditingController _outlineWidthController;
+  late final FocusNode _outlineWidthNode;
+
+  late double _opacity;
+  late double _rotation;
+  late double _scale;
+  late double _textSize;
+
+  ContentItem _liveChild() {
+    for (final c in widget.session.children) {
+      if (c.id == widget.child.id) return c;
+    }
+    return widget.child;
   }
 
   @override
-  bool shouldRepaint(_OverlayPainter oldDelegate) =>
-      oldDelegate.guideX != guideX ||
-      oldDelegate.guideY != guideY ||
-      // Список пересобирается каждый кадр драга, так что сравнение по ссылке
-      // здесь и нужно: совпавший список = ничего не изменилось.
-      oldDelegate.measures != measures ||
-      oldDelegate.marquee != marquee ||
-      oldDelegate.hover != hover ||
-      oldDelegate.zoom != zoom;
-}
+  void initState() {
+    super.initState();
+    final c = _liveChild();
+    final initial = c.stackChildRect(widget.canvasWidth, widget.stackHeight);
+    _rectControllers = {
+      StackRectPart.x: TextEditingController(text: _stackNum(initial.left)),
+      StackRectPart.y: TextEditingController(text: _stackNum(initial.top)),
+      StackRectPart.w: TextEditingController(text: _stackNum(initial.width)),
+      StackRectPart.h: TextEditingController(text: _stackNum(initial.height)),
+    };
+    _rectFocusNodes = {};
+    for (final part in StackRectPart.values) {
+      final ctl = _rectControllers[part]!;
+      final node = FocusNode(debugLabel: 'stack_rect_${part.name}');
+      node.addListener(() {
+        if (!node.hasFocus) _commitRectField(part, ctl);
+      });
+      _rectFocusNodes[part] = node;
+    }
 
-// ================================================================
-// Сетка фона — рисует адаптивную сетку с учётом камеры.
-// ================================================================
+    _opacity = _stackPct(c.opacity) / 100.0;
+    _rotation = c.rotation.round().toDouble();
+    _scale = _stackScalePct(c.scale) / 100.0;
+    _textSize = (c.textSize ?? 16.0).round().toDouble();
 
-class _GridPainter extends CustomPainter {
-  final CameraState camera;
-  final Color gridColor;
-  final Color backgroundColor;
+    _valueControllers = {
+      'opacity': TextEditingController(text: _stackNum(_stackPct(c.opacity))),
+      'rotation': TextEditingController(text: _stackNum(c.rotation)),
+      'scale': TextEditingController(text: _stackNum(_stackScalePct(c.scale))),
+      if (c.type == 'text')
+        'textSize': TextEditingController(text: _stackNum(c.textSize ?? 16.0)),
+    };
+    _valueNodes = {
+      for (final field in _valueControllers.keys)
+        field: FocusNode(debugLabel: 'stack_value_$field'),
+    };
+    for (final entry in _valueNodes.entries) {
+      final field = entry.key;
+      entry.value.addListener(() {
+        if (!entry.value.hasFocus) _applyField(field);
+      });
+    }
 
-  _GridPainter({
-    required this.camera,
-    required this.gridColor,
-    required this.backgroundColor,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width, size.height),
-      Paint()..color = backgroundColor,
+    _outlineWidthController = TextEditingController(
+      text: _stackNum(c.textOutlineWidth ?? kTextOutlineWidthDefault),
     );
-
-    const baseGridSize = 50.0;
-    int lodLevel = 1;
-    double currentGridSize = baseGridSize * camera.scale;
-    while (currentGridSize < 20 && lodLevel < 100) {
-      lodLevel *= 5;
-      currentGridSize = baseGridSize * lodLevel * camera.scale;
-    }
-    if (currentGridSize < 5) return;
-
-    final gridPaint = Paint()
-      ..color = gridColor
-      ..strokeWidth = 1;
-
-    final offsetX = camera.offset.dx % currentGridSize;
-    final offsetY = camera.offset.dy % currentGridSize;
-
-    for (double x = offsetX; x < size.width; x += currentGridSize) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
-    }
-    for (double y = offsetY; y < size.height; y += currentGridSize) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
-    }
+    _outlineWidthNode = FocusNode(debugLabel: 'stack_text_outline_width');
+    _outlineWidthNode.addListener(() {
+      if (!_outlineWidthNode.hasFocus) _commitOutlineWidthField();
+    });
   }
 
   @override
-  bool shouldRepaint(_GridPainter oldDelegate) => oldDelegate.camera != camera;
-}
+  void didUpdateWidget(covariant _StackChildPropsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final c = _liveChild();
+    final rect = c.stackChildRect(widget.canvasWidth, widget.stackHeight);
+    _syncIfUnfocused(_rectFocusNodes[StackRectPart.x]!, _rectControllers[StackRectPart.x]!, _stackNum(rect.left));
+    _syncIfUnfocused(_rectFocusNodes[StackRectPart.y]!, _rectControllers[StackRectPart.y]!, _stackNum(rect.top));
+    _syncIfUnfocused(_rectFocusNodes[StackRectPart.w]!, _rectControllers[StackRectPart.w]!, _stackNum(rect.width));
+    _syncIfUnfocused(_rectFocusNodes[StackRectPart.h]!, _rectControllers[StackRectPart.h]!, _stackNum(rect.height));
 
-/// Сетка канваса: линии с шагом [step] в пикселях стека. Толщина — 1 экран-
-/// пиксель, иначе на 500 % холст превратился бы в решето.
-class _StackGridPainter extends CustomPainter {
-  final double step;
-  final Color color;
-  final double zoom;
+    _opacity = _stackPct(c.opacity) / 100.0;
+    _rotation = c.rotation.round().toDouble();
+    _scale = _stackScalePct(c.scale) / 100.0;
+    _textSize = (c.textSize ?? 16.0).round().toDouble();
 
-  _StackGridPainter({
-    required this.step,
-    required this.color,
-    required this.zoom,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (step <= 0) return;
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = zoom > 0 && zoom.isFinite ? 1 / zoom : 1;
-    for (double x = step; x < size.width; x += step) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    _syncIfUnfocused(_valueNodes['opacity']!, _valueControllers['opacity']!, _stackNum(_stackPct(c.opacity)));
+    _syncIfUnfocused(_valueNodes['rotation']!, _valueControllers['rotation']!, _stackNum(c.rotation));
+    _syncIfUnfocused(_valueNodes['scale']!, _valueControllers['scale']!, _stackNum(_stackScalePct(c.scale)));
+    if (_valueControllers.containsKey('textSize')) {
+      _syncIfUnfocused(_valueNodes['textSize']!, _valueControllers['textSize']!, _stackNum(c.textSize ?? 16.0));
     }
-    for (double y = step; y < size.height; y += step) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_StackGridPainter oldDelegate) =>
-      oldDelegate.step != step ||
-      oldDelegate.color != color ||
-      oldDelegate.zoom != zoom;
-}
-
-// ================================================================
-// Пунктирная линия.
-// ================================================================
-
-/// Разметка границы холста: всё, что лежит вне него, игра не покажет.
-///
-/// Полосы за краем закрашиваются редкой штриховкой, сам край — сплошная
-/// линия, а слои, вылезшие за холст, — пунктиром в зоне отсечки: без этого
-/// их вырезает `Clip.hardEdge`, и объект на канвасе просто исчезает.
-class _StackCutPainter extends CustomPainter {
-  _StackCutPainter({
-    required this.canvasRect,
-    required this.overhang,
-    required this.edge,
-  });
-
-  final Rect canvasRect;
-  final List<Rect> overhang;
-  final Color edge;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final outside = Path()
-      ..fillType = PathFillType.evenOdd
-      ..addRect(Offset.zero & size)
-      ..addRect(canvasRect);
-    if (canvasRect.isEmpty) return;
-
-    canvas.save();
-    canvas.clipPath(outside);
-    canvas.drawRect(Offset.zero & size, Paint()..color = edge.withOpacity(.07));
-    final hatch = Paint()
-      ..color = edge.withOpacity(.22)
-      ..strokeWidth = 1;
-    const step = 14.0;
-    for (var x = -size.height; x < size.width; x += step) {
-      canvas.drawLine(
-        Offset(x, 0),
-        Offset(x + size.height, size.height),
-        hatch,
-      );
-    }
-    final ghost = Paint()
-      ..color = edge.withOpacity(.5)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.4;
-    for (final rect in overhang) {
-      _paintDashedRect(canvas, rect, ghost);
-    }
-    canvas.restore();
-
-    // Линию края рисуем поверх штриховки и чуть снаружи: ровно по границе её
-    // съела бы полоса линейки, лежащая внутри холста.
-    canvas.drawRect(
-      canvasRect.inflate(1.5),
-      Paint()
-        ..color = edge
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
+    _syncIfUnfocused(
+      _outlineWidthNode,
+      _outlineWidthController,
+      _stackNum(c.textOutlineWidth ?? kTextOutlineWidthDefault),
     );
   }
 
-  void _paintDashedRect(Canvas canvas, Rect rect, Paint paint) {
-    const dash = 6.0;
-    const gap = 4.0;
-    final corners = [
-      rect.topLeft,
-      rect.topRight,
-      rect.bottomRight,
-      rect.bottomLeft,
-    ];
-    for (var i = 0; i < 4; i++) {
-      final start = corners[i];
-      final end = corners[(i + 1) % 4];
-      final vector = end - start;
-      final length = vector.distance;
-      if (length == 0) continue;
-      final unit = vector / length;
-      for (var d = 0.0; d < length; d += dash + gap) {
-        canvas.drawLine(
-          start + unit * d,
-          start + unit * math.min(d + dash, length),
-          paint,
-        );
-      }
+  void _syncIfUnfocused(
+    FocusNode node,
+    TextEditingController controller,
+    String next,
+  ) {
+    if (!node.hasFocus && controller.text != next) {
+      controller.text = next;
     }
   }
 
   @override
-  bool shouldRepaint(_StackCutPainter oldDelegate) =>
-      oldDelegate.canvasRect != canvasRect ||
-      oldDelegate.overhang != overhang ||
-      oldDelegate.edge != edge;
-}
+  void dispose() {
+    for (final c in _rectControllers.values) {
+      c.dispose();
+    }
+    for (final n in _rectFocusNodes.values) {
+      n.dispose();
+    }
+    for (final c in _valueControllers.values) {
+      c.dispose();
+    }
+    for (final n in _valueNodes.values) {
+      n.dispose();
+    }
+    _outlineWidthController.dispose();
+    _outlineWidthNode.dispose();
+    super.dispose();
+  }
 
-class _DashedLinePainter extends CustomPainter {
-  final Color color;
-  final bool vertical;
+  double _valueOf(String field) => switch (field) {
+    'opacity' => _opacity,
+    'rotation' => _rotation,
+    'scale' => _scale,
+    _ => _textSize,
+  };
 
-  _DashedLinePainter({required this.color, this.vertical = false});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1;
-
-    if (vertical) {
-      const dashH = 6.0;
-      const gapH = 4.0;
-      double y = 0;
-      while (y < size.height) {
-        final end = math.min(y + dashH, size.height);
-        canvas.drawLine(Offset(0, y), Offset(0, end), paint);
-        y += dashH + gapH;
-      }
-    } else {
-      const dashW = 6.0;
-      const gapW = 4.0;
-      double x = 0;
-      while (x < size.width) {
-        final end = math.min(x + dashW, size.width);
-        canvas.drawLine(Offset(x, 0), Offset(end, 0), paint);
-        x += dashW + gapW;
-      }
+  void _setValue(String field, double v) {
+    switch (field) {
+      case 'opacity':
+        _opacity = v;
+      case 'rotation':
+        _rotation = v;
+      case 'scale':
+        _scale = v;
+      default:
+        _textSize = v;
     }
   }
 
-  @override
-  bool shouldRepaint(_DashedLinePainter oldDelegate) =>
-      oldDelegate.color != color || oldDelegate.vertical != vertical;
-}
+  double _displayOf(String field, double model) =>
+      (field == 'opacity' || field == 'scale') ? model * 100 : model;
 
-// ================================================================
-// Направляющие: состояние драга, линейки, сама линия.
-// ================================================================
+  double _modelOf(String field, double raw) => switch (field) {
+    'opacity' => raw.round().clamp(0, 100) / 100.0,
+    'rotation' => raw.round().clamp(-180, 180).toDouble(),
+    'scale' =>
+      raw.round().clamp(kStackScaleMinPercent, kStackScaleMaxPercent) / 100.0,
+    _ => raw.round().clamp(8, 64).toDouble(),
+  };
 
-/// Один незавершённый жест с направляющей.
-///
-/// Позиция считается от точки захвата накопленным сдвигом, а не берётся из
-/// курсора напрямую: pan-жест начинается после слопа в ~18 px, и «линия под
-/// пальцем» на первом кадре прыгнула бы на половину порога.
-class _GuideDrag {
-  final bool vertical;
-
-  /// Позиция линии, которую переставляют; null — линию вытягивают из линейки,
-  /// в документе её ещё нет.
-  final double? from;
-
-  /// Ось точки захвата в стековых px и зум на момент старта: за время одного
-  /// пальца камера не двигается, а без зума не перевести экранный сдвиг в
-  /// стековые пиксели.
-  final double startStack;
-  final double zoom;
-
-  double accum = 0;
-
-  _GuideDrag({
-    required this.vertical,
-    required this.startStack,
-    required this.zoom,
-    this.from,
-  });
-
-  double get position => startStack + accum;
-
-  /// Курсор вернулся в полосу линейки: для новой линии это отмена жеста, для
-  /// существующей — удаление.
-  bool get overRuler => position * zoom <= kStackRulerThickness;
-}
-
-class _StackRulerPainter extends CustomPainter {
-  /// true — вертикальная линейка у левого края (отсчитывает x).
-  final bool vertical;
-
-  /// Длина холста по этой оси, в стековых px.
-  final double canvasSize;
-  final double zoom;
-  final Color tick;
-  final Color label;
-  final Color background;
-  final Color border;
-
-  /// Участки полосы, под которыми лежит слой (локальные координаты полосы).
-  /// Над ними подложка уводится в дымку, чтобы линейка не прятала картинку.
-  final List<Rect> contentGaps;
-
-  _StackRulerPainter({
-    required this.vertical,
-    required this.canvasSize,
-    required this.zoom,
-    required this.tick,
-    required this.label,
-    required this.background,
-    required this.border,
-    required this.contentGaps,
-  });
-
-  /// Шаг деления: подписи не должны сливаться в кашу при 25% зума.
-  static const List<double> _steps = [10, 20, 50, 100, 200, 400];
-
-  double get _unit {
-    for (final step in _steps) {
-      if (step * zoom >= 26) return step;
-    }
-    return _steps.last;
-  }
-
-  /// Деления растут от края, обращённого в холст: ноль линейки сидит на нуле
-  /// координат, и штрих у того же края читается как продолжение оси.
-  static const double _minorTick = 4;
-  static const double _majorTick = 8;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    _paintScrim(canvas, size);
-
-    final tickPaint = Paint()
-      ..color = tick
-      ..strokeWidth = 1;
-    final axis = vertical ? size.height : size.width;
-    final unit = _unit;
-    for (var v = 0.0; v <= canvasSize; v += unit) {
-      final at = v * zoom;
-      if (at > axis) break;
-      final signed = (v / unit).round() % 5 == 0;
-      _drawTick(canvas, size, at, signed ? _majorTick : _minorTick, tickPaint);
-      if (signed) _drawLabel(canvas, size, v, at);
-    }
-
-    canvas.drawLine(
-      vertical ? Offset(size.width, 0) : Offset(0, size.height),
-      Offset(size.width, size.height),
-      Paint()
-        ..color = border
-        ..strokeWidth = 1,
+  void _writeStyle(String field, double v, {bool coalesce = false}) {
+    widget.session.commitChild(
+      widget.child.id,
+      (c) => switch (field) {
+        'opacity' => c.copyWith(opacity: v),
+        'rotation' => c.copyWith(rotation: v),
+        'scale' => c.copyWith(scale: v),
+        _ => c.copyWith(textSize: v),
+      },
+      kind: StackEditKind.style,
+      label: switch (field) {
+        'opacity' => tr('прозрачность'),
+        'rotation' => tr('поворот'),
+        'scale' => tr('масштаб'),
+        _ => tr('размер шрифта'),
+      },
+      coalesce: coalesce,
     );
   }
 
-  /// Подложка полосы. Над пустым холстом она плотная — иначе деления и числа
-  /// не читаются. Там, где под линейкой лежит слой, плотность падает втрое:
-  /// автор придвинул картинку к краю и должен видеть её, а не серую полосу.
-  void _paintScrim(Canvas canvas, Size size) {
-    final band = Offset.zero & size;
-    if (contentGaps.isEmpty) {
-      canvas.drawRect(band, Paint()..color = background);
+  void _applySlider(String field, double v) {
+    setState(() => _setValue(field, v));
+    _writeStyle(field, v, coalesce: true);
+    if (!_valueNodes[field]!.hasFocus) {
+      _valueControllers[field]!.text = _stackNum(_displayOf(field, v));
+    }
+  }
+
+  void _applyField(String field) {
+    if (!mounted) return;
+    final controller = _valueControllers[field]!;
+    final raw = double.tryParse(controller.text.replaceAll(',', '.'));
+    if (raw == null) {
+      controller.text = _stackNum(_displayOf(field, _valueOf(field)));
       return;
     }
-    var solid = Path()..addRect(band);
-    final holes = Path();
-    for (final gap in contentGaps) {
-      holes.addRect(gap);
-    }
-    solid = Path.combine(PathOperation.difference, solid, holes);
-    canvas.save();
-    canvas.clipPath(solid);
-    canvas.drawRect(band, Paint()..color = background);
-    canvas.restore();
-    final haze = Paint()
-      ..color = background.withOpacity(background.opacity / 3);
-    for (final gap in contentGaps) {
-      canvas.drawRect(gap, haze);
-    }
+    final v = _modelOf(field, raw);
+    controller.text = _stackNum(_displayOf(field, v));
+    if (v == _valueOf(field)) return;
+    setState(() => _setValue(field, v));
+    _writeStyle(field, v);
   }
 
-  void _drawTick(
-    Canvas canvas,
-    Size size,
-    double at,
-    double length,
-    Paint paint,
+  void _commitRectField(
+    StackRectPart part,
+    TextEditingController controller,
   ) {
-    if (vertical) {
-      canvas.drawLine(
-        Offset(size.width - length, at),
-        Offset(size.width, at),
-        paint,
-      );
-    } else {
-      canvas.drawLine(
-        Offset(at, size.height - length),
-        Offset(at, size.height),
-        paint,
-      );
+    if (!mounted) return;
+    final value = double.tryParse(controller.text.replaceAll(',', '.'));
+    if (value != null) {
+      widget.commitRectPart(widget.child.id, part, value);
+    }
+    final live = _liveChild();
+    final rect = live.stackChildRect(widget.canvasWidth, widget.stackHeight);
+    controller.text = _stackNum(switch (part) {
+      StackRectPart.x => rect.left,
+      StackRectPart.y => rect.top,
+      StackRectPart.w => rect.width,
+      StackRectPart.h => rect.height,
+    });
+  }
+
+  void _commitOutline({
+    Color? color,
+    double? width,
+    bool clear = false,
+    bool coalesce = false,
+  }) {
+    final label = clear
+        ? tr('обводка убрана')
+        : width == null
+        ? tr('цвет обводки')
+        : tr('толщина обводки');
+    final nextColor =
+        color ?? _liveChild().textOutlineColor ?? const Color(0xFFFFFFFF);
+    widget.session.commitChild(
+      widget.child.id,
+      (c) => clear
+          ? c.copyWith(clearTextOutline: true)
+          : c.copyWith(textOutlineColor: nextColor, textOutlineWidth: width),
+      kind: StackEditKind.style,
+      label: label,
+      coalesce: coalesce,
+    );
+    if (mounted) setState(() {});
+  }
+
+  void _applyOutlineWidth(double v) {
+    _commitOutline(width: v, coalesce: true);
+    if (!_outlineWidthNode.hasFocus) {
+      _outlineWidthController.text = _stackNum(v);
     }
   }
 
-  void _drawLabel(Canvas canvas, Size size, double value, double at) {
-    final text = TextPainter(
-      text: TextSpan(
-        text: value.round().toString(),
-        style: TextStyle(color: label, fontSize: 9, height: 1),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    if (vertical) {
-      // Числа на узкой полосе влезают только повёрнутыми.
-      canvas.save();
-      canvas.translate(size.width - _majorTick - 1, at + 2);
-      canvas.rotate(math.pi / 2);
-      text.paint(canvas, Offset.zero);
-      canvas.restore();
-    } else {
-      text.paint(canvas, Offset(at + 2, 1));
+  void _commitOutlineWidthField() {
+    if (!mounted) return;
+    final current = _liveChild().textOutlineWidth ?? kTextOutlineWidthDefault;
+    final raw = double.tryParse(_outlineWidthController.text.replaceAll(',', '.'));
+    if (raw == null) {
+      _outlineWidthController.text = _stackNum(current);
+      return;
     }
-    text.dispose();
+    final v = raw.round().clamp(1, kTextOutlineWidthMax.round()).toDouble();
+    _outlineWidthController.text = _stackNum(v);
+    if (v == current) return;
+    _commitOutline(width: v);
+  }
+
+  Widget _sliderFieldRow(
+    ColorScheme scheme, {
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required ValueChanged<double> onChanged,
+    required String label,
+    required TextEditingController controller,
+    required FocusNode focusNode,
+    required VoidCallback onCommit,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 2.5,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 13),
+            ),
+            child: Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        SizedBox(
+          width: 112,
+          child: _stackLabeledNumField(
+            scheme,
+            label: label,
+            controller: controller,
+            focusNode: focusNode,
+            onCommit: onCommit,
+          ),
+        ),
+      ],
+    );
   }
 
   @override
-  bool shouldRepaint(_StackRulerPainter oldDelegate) =>
-      oldDelegate.vertical != vertical ||
-      oldDelegate.canvasSize != canvasSize ||
-      oldDelegate.zoom != zoom ||
-      oldDelegate.tick != tick ||
-      oldDelegate.label != label ||
-      !_sameGaps(oldDelegate.contentGaps);
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final child = _liveChild();
+    final image = child.resourcePath;
+    final expr = child.resourceExpr ?? '';
+    final preset = stackAnchorPresetOf(child);
 
-  /// Список новых rect'ов на каждый кадр — лишнее; сравниваем содержимое.
-  bool _sameGaps(List<Rect> other) {
-    if (other.length != contentGaps.length) return false;
-    for (var i = 0; i < contentGaps.length; i++) {
-      if (other[i] != contentGaps[i]) return false;
-    }
-    return true;
+    final rect = child.stackChildRect(widget.canvasWidth, widget.stackHeight);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Заголовок слоя + размер холста + быстрый вход во вложенный стек
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                trf('{p0} · свойства', {'p0': widget.typeLabel(child.type)}),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            Tooltip(
+              message: trf(
+                'Геометрия в пикселях канваса ({p0} × {p1}) от левого верхнего угла стека.',
+                {
+                  'p0': widget.canvasWidth.round(),
+                  'p1': widget.stackHeight.round(),
+                },
+              ),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '${widget.canvasWidth.round()}×${widget.stackHeight.round()}',
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (child.type == 'stack') ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              icon: const Icon(Icons.open_in_new_rounded, size: 18),
+              label: Text(tr('Открыть вложенный стек')),
+              onPressed: () => widget.onEnterNestedStack(child),
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        InkWell(
+          key: const ValueKey('layer_props_folder_chip'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => widget.onMoveToFolder(child),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: scheme.outlineVariant.withValues(alpha: 0.35),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  child.folderName != null
+                      ? Icons.folder_open_outlined
+                      : Icons.create_new_folder_outlined,
+                  size: 16,
+                  color: child.folderName != null
+                      ? const Color(0xFFFFB74D)
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    child.folderName == null
+                        ? tr('Папка: без папки')
+                        : trf('Папка: {p0}', {'p0': child.folderName}),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: scheme.onSurface,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 16,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+
+        // 1. Геометрия (сворачиваемый блок как в Blender)
+        _BlenderAccordionSection(
+          title: tr('Геометрия'),
+          summary:
+              '${rect.left.round()},${rect.top.round()} · ${rect.width.round()}×${rect.height.round()}',
+          initiallyExpanded: true,
+          infoTooltip:
+              '${tr('Поворот вокруг центра бокса и только на отрисовку: рамка, хит-тест и выравнивание считают объект ось-выровненным.')}\n${tr('Масштаб вокруг центра бокса. Нужен кнопке и тексту: они рисуются своим размером, и рамка их не растягивает. Картинка растянется рамкой, а масштаб добавит сверху.')}',
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: _stackLabeledNumField(
+                    scheme,
+                    label: 'X',
+                    controller: _rectControllers[StackRectPart.x]!,
+                    focusNode: _rectFocusNodes[StackRectPart.x]!,
+                    onCommit: () => _commitRectField(
+                      StackRectPart.x,
+                      _rectControllers[StackRectPart.x]!,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _stackLabeledNumField(
+                    scheme,
+                    label: 'Y',
+                    controller: _rectControllers[StackRectPart.y]!,
+                    focusNode: _rectFocusNodes[StackRectPart.y]!,
+                    onCommit: () => _commitRectField(
+                      StackRectPart.y,
+                      _rectControllers[StackRectPart.y]!,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: _stackLabeledNumField(
+                    scheme,
+                    label: tr('Ширина'),
+                    controller: _rectControllers[StackRectPart.w]!,
+                    focusNode: _rectFocusNodes[StackRectPart.w]!,
+                    onCommit: () => _commitRectField(
+                      StackRectPart.w,
+                      _rectControllers[StackRectPart.w]!,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _stackLabeledNumField(
+                    scheme,
+                    label: tr('Высота'),
+                    controller: _rectControllers[StackRectPart.h]!,
+                    focusNode: _rectFocusNodes[StackRectPart.h]!,
+                    onCommit: () => _commitRectField(
+                      StackRectPart.h,
+                      _rectControllers[StackRectPart.h]!,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+
+        // 2. Внешний вид и трансформация (+ настройки текста)
+        _BlenderAccordionSection(
+          title: tr('Внешний вид'),
+          summary: '${(_opacity * 100).round()}% · ${_rotation.round()}°',
+          initiallyExpanded: true,
+          infoTooltip: child.type == 'text'
+              ? tr('Контур рисуется под буквами: цвет текста и теги [color=#…] остаются как были, обводка видна только по краям глифов.')
+              : null,
+          children: [
+            _sliderFieldRow(
+              scheme,
+              value: _opacity,
+              min: 0,
+              max: 1,
+              divisions: 100,
+              onChanged: (v) => _applySlider('opacity', v),
+              label: tr('Прозрачность, %'),
+              controller: _valueControllers['opacity']!,
+              focusNode: _valueNodes['opacity']!,
+              onCommit: () => _applyField('opacity'),
+            ),
+            const SizedBox(height: 6),
+            _sliderFieldRow(
+              scheme,
+              value: _rotation,
+              min: -180,
+              max: 180,
+              divisions: 360,
+              onChanged: (v) => _applySlider('rotation', v),
+              label: tr('Поворот, °'),
+              controller: _valueControllers['rotation']!,
+              focusNode: _valueNodes['rotation']!,
+              onCommit: () => _applyField('rotation'),
+            ),
+            const SizedBox(height: 6),
+            _sliderFieldRow(
+              scheme,
+              value: _scale,
+              min: kStackScaleMinPercent / 100.0,
+              max: kStackScaleMaxPercent / 100.0,
+              divisions: kStackScaleMaxPercent - kStackScaleMinPercent,
+              onChanged: (v) => _applySlider('scale', v),
+              label: tr('Масштаб, %'),
+              controller: _valueControllers['scale']!,
+              focusNode: _valueNodes['scale']!,
+              onCommit: () => _applyField('scale'),
+            ),
+            if (child.type == 'text') ...[
+              const SizedBox(height: 8),
+              _sliderFieldRow(
+                scheme,
+                value: _textSize,
+                min: 8,
+                max: 64,
+                divisions: 56,
+                onChanged: (v) => _applySlider('textSize', v),
+                label: tr('Размер, px'),
+                controller: _valueControllers['textSize']!,
+                focusNode: _valueNodes['textSize']!,
+                onCommit: () => _applyField('textSize'),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      tr('Обводка'),
+                      style: TextStyle(
+                        color: scheme.onSurface,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (child.textOutlineColor != null)
+                    TextButton(
+                      key: const ValueKey('stack_outline_clear'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: () => _commitOutline(clear: true),
+                      child: Text(tr('убрать')),
+                    ),
+                  InkWell(
+                    key: const ValueKey('stack_outline_swatch'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () async {
+                      final picked = await showColorPickerDialog(
+                        context: context,
+                        initialColor: child.textOutlineColor,
+                      );
+                      if (picked == null || !mounted) return;
+                      _commitOutline(color: picked);
+                    },
+                    child: Container(
+                      width: 40,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: child.textOutlineColor ?? Colors.transparent,
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(color: scheme.outline),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (child.textOutlineColor != null) ...[
+                const SizedBox(height: 8),
+                _sliderFieldRow(
+                  scheme,
+                  value: child.textOutlineWidth ?? kTextOutlineWidthDefault,
+                  min: 1,
+                  max: kTextOutlineWidthMax,
+                  divisions: kTextOutlineWidthMax.round() - 1,
+                  onChanged: _applyOutlineWidth,
+                  label: tr('Толщина, px'),
+                  controller: _outlineWidthController,
+                  focusNode: _outlineWidthNode,
+                  onCommit: _commitOutlineWidthField,
+                ),
+              ],
+            ],
+          ],
+        ),
+
+        // 3. Изображение и формула источника
+        if (child.type == 'image') ...[
+          const SizedBox(height: 8),
+          _BlenderAccordionSection(
+            title: tr('Содержимое'),
+            summary: widget.resourceLabel(image) ?? tr('не выбрано'),
+            initiallyExpanded: true,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          tr('Изображение'),
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 11,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          widget.resourceLabel(image) ?? tr('не выбрано'),
+                          style: TextStyle(
+                            color: scheme.onSurface,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                    label: Text(tr('Сменить')),
+                    onPressed: () async {
+                      final path = await widget.pickImageResource();
+                      if (path == null || !mounted) return;
+                      widget.commitChildImage(child.id, path);
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Divider(
+                height: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.35),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          tr('Формула источника'),
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 11,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          expr.isEmpty
+                              ? tr('не задана — показываем файл выше')
+                              : expr,
+                          style: TextStyle(
+                            color: scheme.onSurface,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (expr.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.link_off, size: 18),
+                      tooltip: tr('Снять'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () =>
+                          widget.commitChildResourceExpr(child.id, null),
+                    ),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: const Icon(Icons.functions, size: 17),
+                    label: Text(tr('Формула')),
+                    onPressed: () async {
+                      final edited = await widget.editResourceExpr(expr);
+                      if (edited == null || !mounted) return;
+                      widget.commitChildResourceExpr(
+                        child.id,
+                        edited.isEmpty ? null : edited,
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 8),
+
+        // 4. Якоря при ресайзе (сворачиваемый блок как в Blender)
+        _BlenderAccordionSection(
+          title: tr('Поведение при ресайзе холста'),
+          summary: preset != null
+              ? stackAnchorPresetLabel(preset)
+              : tr('Вручную'),
+          initiallyExpanded: false,
+          children: [
+            StackAnchorPresetGrid(
+              selected: preset,
+              onSelected: (anchors) {
+                widget.session.commitChild(
+                  widget.child.id,
+                  (c) => applyStackAnchorPreset(
+                    c,
+                    anchors: anchors,
+                    width: widget.canvasWidth,
+                    height: widget.stackHeight,
+                  ),
+                  kind: StackEditKind.resize,
+                  label: tr('якоря слоя'),
+                );
+              },
+            ),
+          ],
+        ),
+      ],
+    );
   }
 }
 
-class _StackGuidePainter extends CustomPainter {
-  final bool vertical;
-  final double thickness;
-  final Color color;
-
-  /// Позиция в px — только пока линию тащат, чтобы не шуметь на канвасе.
-  final String? label;
-  final Color labelColor;
-
-  _StackGuidePainter({
-    required this.vertical,
-    required this.thickness,
-    required this.color,
-    this.label,
-    this.labelColor = const Color(0xFFFFFFFF),
+class _StackDocPropsView extends StatefulWidget {
+  const _StackDocPropsView({
+    required this.session,
+    required this.canvasWidth,
+    required this.stackHeight,
+    required this.contentScaleOnResize,
+    required this.onContentScaleChanged,
+    required this.stackRadiusExpr,
+    required this.commitStackRadiusExpr,
+    required this.editNumericExpr,
+    required this.pickImageResource,
+    required this.resourceLabel,
+    required this.gridVisible,
+    required this.onGridVisibleChanged,
+    required this.gridStep,
+    required this.onGridStepChanged,
+    required this.guidesVisible,
+    required this.onGuidesVisibleChanged,
+    required this.showOutsideCanvas,
+    required this.onShowOutsideCanvasChanged,
+    required this.canvasEdgeResizeUnlocked,
+    required this.onCanvasEdgeResizeUnlockedChanged,
   });
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = thickness;
-    final at = vertical ? size.width / 2 : size.height / 2;
-    canvas.drawLine(
-      vertical ? Offset(at, 0) : Offset(0, at),
-      vertical ? Offset(at, size.height) : Offset(size.width, at),
-      paint,
-    );
+  final StackCanvasSession session;
+  final double canvasWidth;
+  final double stackHeight;
+  final StackContentScale contentScaleOnResize;
+  final ValueChanged<StackContentScale> onContentScaleChanged;
+  final String stackRadiusExpr;
+  final ValueChanged<String?> commitStackRadiusExpr;
+  final Future<String?> Function(String current, String title) editNumericExpr;
+  final Future<String?> Function() pickImageResource;
+  final String? Function(String?) resourceLabel;
+  final bool gridVisible;
+  final ValueChanged<bool> onGridVisibleChanged;
+  final double gridStep;
+  final ValueChanged<double> onGridStepChanged;
+  final bool guidesVisible;
+  final ValueChanged<bool> onGuidesVisibleChanged;
+  final bool showOutsideCanvas;
+  final ValueChanged<bool> onShowOutsideCanvasChanged;
+  final bool canvasEdgeResizeUnlocked;
+  final ValueChanged<bool> onCanvasEdgeResizeUnlockedChanged;
 
-    final text = label;
-    if (text == null) return;
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          color: labelColor,
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
-          height: 1,
-          background: Paint()..color = color.withOpacity(0.15),
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    tp.paint(
-      canvas,
-      vertical
-          ? Offset(at + 2, math.min(2, size.height - tp.height))
-          : Offset(math.min(at + 4, size.width - tp.width), at - tp.height - 1),
+  @override
+  State<_StackDocPropsView> createState() => _StackDocPropsViewState();
+}
+
+class _StackDocPropsViewState extends State<_StackDocPropsView> {
+  late final TextEditingController _widthCtl;
+  late final TextEditingController _heightCtl;
+  late final TextEditingController _radiusCtl;
+  late final FocusNode _widthFocus;
+  late final FocusNode _heightFocus;
+  late final FocusNode _radiusFocus;
+
+  @override
+  void initState() {
+    super.initState();
+    _widthCtl = TextEditingController(text: _stackNum(widget.canvasWidth));
+    _heightCtl = TextEditingController(text: _stackNum(widget.stackHeight));
+    _radiusCtl = TextEditingController(
+      text: widget.session.stack.borderRadius == null
+          ? ''
+          : _stackNum(widget.session.stack.borderRadius!),
     );
-    tp.dispose();
+    _widthFocus = FocusNode(debugLabel: 'stack_width');
+    _heightFocus = FocusNode(debugLabel: 'stack_height');
+    _radiusFocus = FocusNode(debugLabel: 'stack_radius');
+    _widthFocus.addListener(() {
+      if (!_widthFocus.hasFocus) _commitWidth();
+    });
+    _heightFocus.addListener(() {
+      if (!_heightFocus.hasFocus) _commitHeight();
+    });
+    _radiusFocus.addListener(() {
+      if (!_radiusFocus.hasFocus) _commitRadius();
+    });
   }
 
   @override
-  bool shouldRepaint(_StackGuidePainter oldDelegate) =>
-      oldDelegate.vertical != vertical ||
-      oldDelegate.thickness != thickness ||
-      oldDelegate.color != color ||
-      oldDelegate.label != label;
+  void didUpdateWidget(covariant _StackDocPropsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_widthFocus.hasFocus) {
+      final w = _stackNum(widget.canvasWidth);
+      if (_widthCtl.text != w) _widthCtl.text = w;
+    }
+    if (!_heightFocus.hasFocus) {
+      final h = _stackNum(widget.stackHeight);
+      if (_heightCtl.text != h) _heightCtl.text = h;
+    }
+    if (!_radiusFocus.hasFocus) {
+      final r = widget.session.stack.borderRadius == null
+          ? ''
+          : _stackNum(widget.session.stack.borderRadius!);
+      if (_radiusCtl.text != r) _radiusCtl.text = r;
+    }
+  }
+
+  @override
+  void dispose() {
+    _widthCtl.dispose();
+    _heightCtl.dispose();
+    _radiusCtl.dispose();
+    _widthFocus.dispose();
+    _heightFocus.dispose();
+    _radiusFocus.dispose();
+    super.dispose();
+  }
+
+  void _commitWidth() {
+    if (!mounted) return;
+    final v = double.tryParse(_widthCtl.text.replaceAll(',', '.'));
+    if (v != null) {
+      widget.session.setStackWidth(
+        v,
+        scaleContent: widget.contentScaleOnResize,
+      );
+    }
+    _widthCtl.text = _stackNum(widget.session.stackWidth);
+  }
+
+  void _commitHeight() {
+    if (!mounted) return;
+    final v = double.tryParse(_heightCtl.text.replaceAll(',', '.'));
+    if (v != null) {
+      widget.session.setStackHeight(
+        v,
+        scaleContent: widget.contentScaleOnResize,
+      );
+    }
+    _heightCtl.text = _stackNum(widget.session.stackHeight);
+  }
+
+  void _commitRadius() {
+    if (!mounted) return;
+    final raw = double.tryParse(_radiusCtl.text.replaceAll(',', '.'));
+    final current = widget.session.stack.borderRadius;
+    final stack = widget.session.stack;
+    if (raw == null) {
+      if (current != null) {
+        widget.session.commit(
+          stack.copyWith(clearBorderRadius: true),
+          kind: StackEditKind.style,
+          label: tr('скругление стека'),
+        );
+      }
+    } else if (raw.round() != (current ?? 0).round()) {
+      widget.session.commit(
+        stack.copyWith(borderRadius: raw.clamp(0.0, 200.0)),
+        kind: StackEditKind.style,
+        label: tr('скругление стека'),
+      );
+    }
+    _radiusCtl.text = widget.session.stack.borderRadius == null
+        ? ''
+        : _stackNum(widget.session.stack.borderRadius!);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final stack = widget.session.stack;
+    final bgSummary = stack.hasStackBackgroundImage
+        ? tr('Картинка')
+        : (stack.backgroundColor != null ? tr('Цвет') : tr('Нет'));
+    final sizeSummary =
+        '${widget.canvasWidth.round()}×${widget.stackHeight.round()}';
+    final pinSummary = stack.stackPin == null
+        ? tr('В потоке')
+        : StackPinSelector.label(stack.stackPin);
+    final viewSummary = widget.gridVisible
+        ? trf('Сетка {p0}', {'p0': widget.gridStep.round()})
+        : tr('По умолч.');
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                tr('Холст и фон'),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            Tooltip(
+              message: tr(
+                'Размеры — в пикселях холста, а не экрана: на узком телефоне стек ужимается целиком, пропорции сохраняются. Слои при новом размере можно пересчитать или оставить как лежали — выбор ниже.',
+              ),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  sizeSummary,
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // 1. Размер холста и масштаб слоёв (открыто по умолчанию)
+        _BlenderAccordionSection(
+          sectionKey: const ValueKey('doc_section_size'),
+          title: tr('Размер и рамка'),
+          summary: sizeSummary,
+          initiallyExpanded: true,
+          infoTooltip: tr(
+            'Размеры — в пикселях холста, а не экрана: на узком телефоне стек ужимается целиком, пропорции сохраняются. Слои при новом размере можно пересчитать или оставить как лежали — выбор ниже.',
+          ),
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: _stackLabeledNumField(
+                    scheme,
+                    label: tr('Ширина холста'),
+                    controller: _widthCtl,
+                    focusNode: _widthFocus,
+                    onCommit: _commitWidth,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _stackLabeledNumField(
+                    scheme,
+                    label: tr('Высота холста'),
+                    controller: _heightCtl,
+                    focusNode: _heightFocus,
+                    onCommit: _commitHeight,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              tr('Слои при новом размере'),
+              style: TextStyle(color: scheme.onSurface, fontSize: 13),
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final mode in StackContentScale.values)
+                  ChoiceChip(
+                    key: ValueKey('sheet_content_scale_${mode.name}'),
+                    label: Text(
+                      kStackContentScaleLabels[mode]!,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    selected: widget.contentScaleOnResize == mode,
+                    onSelected: (_) => widget.onContentScaleChanged(mode),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              kStackContentScaleHints[widget.contentScaleOnResize]!,
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+            ),
+            const SizedBox(height: 8),
+            _stackLabeledNumField(
+              scheme,
+              label: tr('Скругление'),
+              controller: _radiusCtl,
+              focusNode: _radiusFocus,
+              onCommit: _commitRadius,
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.stackRadiusExpr.isEmpty
+                        ? tr('Формула скругления: не задана — используем число выше')
+                        : trf('Формула скругления: {_stackRadiusExpr}', {
+                            '_stackRadiusExpr': widget.stackRadiusExpr,
+                          }),
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+                if (widget.stackRadiusExpr.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    tooltip: tr('Снять формулу'),
+                    onPressed: () => widget.commitStackRadiusExpr(null),
+                  ),
+                TextButton.icon(
+                  icon: const Icon(Icons.functions, size: 17),
+                  label: Text(tr('Формула')),
+                  onPressed: () async {
+                    final edited = await widget.editNumericExpr(
+                      widget.stackRadiusExpr,
+                      tr('Формула скругления'),
+                    );
+                    if (edited == null || !mounted) return;
+                    widget.commitStackRadiusExpr(edited.isEmpty ? null : edited);
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+
+        // 2. Фон стека
+        _BlenderAccordionSection(
+          sectionKey: const ValueKey('doc_section_background'),
+          title: tr('Фон стека'),
+          summary: bgSummary,
+          initiallyExpanded: false,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    tr('Фон стека'),
+                    style: TextStyle(color: scheme.onSurface, fontSize: 13.5),
+                  ),
+                ),
+                if (stack.backgroundColor != null)
+                  TextButton(
+                    onPressed: () {
+                      widget.session.commit(
+                        stack.copyWith(clearBackgroundColor: true),
+                        kind: StackEditKind.style,
+                        label: tr('фон стека'),
+                      );
+                    },
+                    child: Text(tr('убрать')),
+                  ),
+                InkWell(
+                  onTap: () async {
+                    final picked = await showColorPickerDialog(
+                      context: context,
+                      initialColor: stack.backgroundColor,
+                    );
+                    if (picked == null || !mounted) return;
+                    widget.session.commit(
+                      stack.copyWith(backgroundColor: picked),
+                      kind: StackEditKind.style,
+                      label: tr('фон стека'),
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    width: 44,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: stack.backgroundColor ?? Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: scheme.outline),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    tr('Фон картинкой'),
+                    style: TextStyle(color: scheme.onSurface, fontSize: 13.5),
+                  ),
+                ),
+                if (stack.hasStackBackgroundImage)
+                  TextButton(
+                    onPressed: () {
+                      widget.session.commit(
+                        stack.copyWith(clearStackBackground: true),
+                        kind: StackEditKind.style,
+                        label: tr('фон стека'),
+                      );
+                    },
+                    child: Text(tr('убрать')),
+                  ),
+                TextButton.icon(
+                  key: const ValueKey('stack_background_pick'),
+                  onPressed: () async {
+                    final path = await widget.pickImageResource();
+                    if (path == null || !mounted) return;
+                    widget.session.commit(
+                      stack.copyWith(stackBackgroundPath: path),
+                      kind: StackEditKind.style,
+                      label: tr('фон стека'),
+                    );
+                  },
+                  icon: const Icon(Icons.image_rounded, size: 17),
+                  label: Text(
+                    stack.hasStackBackgroundImage ? tr('сменить') : tr('выбрать'),
+                  ),
+                ),
+              ],
+            ),
+            if (stack.hasStackBackgroundImage) ...[
+              Text(
+                widget.resourceLabel(stack.stackBackgroundPath) ??
+                    stack.stackBackgroundPath!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final fit in kStackBackgroundFitValues)
+                    ChoiceChip(
+                      key: ValueKey('stack_background_fit_$fit'),
+                      label: Text(
+                        stackBackgroundFitLabels[fit] ?? fit,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      selected: stack.stackBackgroundFit == fit,
+                      onSelected: (_) {
+                        widget.session.commit(
+                          stack.copyWith(stackBackgroundFit: fit),
+                          kind: StackEditKind.style,
+                          label: tr('фон стека'),
+                        );
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                tr('«Мозаика» повторяет картинку в её пикселях — режим для текстур и паттернов.'),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+              ),
+            ],
+            SwitchListTile(
+              key: const ValueKey('sheet_round_images_switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: stack.childImageRoundedCorners ?? true,
+              onChanged: (v) {
+                widget.session.commit(
+                  stack.copyWith(childImageRoundedCorners: v),
+                  kind: StackEditKind.style,
+                  label: tr('скругление картинок'),
+                );
+              },
+              title: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      tr('Скруглять картинки'),
+                      style: TextStyle(color: scheme.onSurface, fontSize: 13.5),
+                    ),
+                  ),
+                  if (stack.childImageRoundedCorners != null)
+                    TextButton(
+                      onPressed: () {
+                        widget.session.commit(
+                          stack.copyWith(clearChildImageRoundedCorners: true),
+                          kind: StackEditKind.style,
+                          label: tr('скругление картинок'),
+                        );
+                      },
+                      child: Text(tr('как у ноды')),
+                    ),
+                ],
+              ),
+              subtitle: Text(
+                tr('Отдельно про картинки внутри стека; ряды и колонки настраиваются так же'),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+
+        // 3. Позиция на экране и адаптивная рамка
+        _BlenderAccordionSection(
+          sectionKey: const ValueKey('doc_section_pin'),
+          title: tr('Позиция на экране'),
+          summary: pinSummary,
+          initiallyExpanded: false,
+          children: [
+            StackPinSelector(
+              value: stack.stackPin,
+              onChanged: (pin) {
+                final current = stack.stackPin;
+                if (pin == current) return;
+                final next = pin == null
+                    ? stack.copyWith(clearStackPin: true)
+                    : stack.copyWith(
+                        stackPin: pin,
+                        clearStackPinBox: pin != 'custom',
+                      );
+                widget.session.commit(
+                  next,
+                  kind: StackEditKind.style,
+                  label: tr('закрепление стека'),
+                );
+              },
+            ),
+            const SizedBox(height: 4),
+            Text(
+              stack.stackPin == null
+                  ? tr('Скроллится вместе с контентом ноды.')
+                  : trf('Закреплён поверх прокрутки: {p0}.', {
+                      'p0': StackPinSelector.label(stack.stackPin),
+                    }),
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+            ),
+            if (stack.stackPin != null) ...[
+              const SizedBox(height: 8),
+              StackPinBoxEditor(
+                stack: stack,
+                viewport: StackPinBoxEditor.viewportOf(context),
+                onChanged: (next) {
+                  widget.session.commit(
+                    next,
+                    kind: StackEditKind.style,
+                    label: tr('рамка закрепления'),
+                  );
+                },
+              ),
+            ],
+            const SizedBox(height: 8),
+            StackHelpPanel(
+              stack: stack,
+              viewport: StackPinBoxEditor.viewportOf(context),
+              onApply: (next) {
+                widget.session.commit(
+                  next,
+                  kind: StackEditKind.style,
+                  label: tr('пример рамки'),
+                );
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+
+        // 4. Вид и привязки холста
+        _BlenderAccordionSection(
+          sectionKey: const ValueKey('doc_section_view'),
+          title: tr('Вид и привязки холста'),
+          summary: viewSummary,
+          initiallyExpanded: false,
+          children: [
+            SwitchListTile(
+              key: const ValueKey('sheet_grid_switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: widget.gridVisible,
+              onChanged: widget.onGridVisibleChanged,
+              title: Text(
+                tr('Сетка'),
+                style: TextStyle(color: scheme.onSurface, fontSize: 13.5),
+              ),
+              subtitle: Text(
+                tr('Объекты прилипают к линиям сетки'),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+              ),
+            ),
+            if (widget.gridVisible)
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final step in kStackGridSteps)
+                    ChoiceChip(
+                      label: Text('${step.round()} px'),
+                      selected: widget.gridStep == step,
+                      onSelected: (_) => widget.onGridStepChanged(step),
+                    ),
+                ],
+              ),
+            SwitchListTile(
+              key: const ValueKey('sheet_guides_switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: widget.guidesVisible,
+              onChanged: widget.onGuidesVisibleChanged,
+              title: Text(
+                tr('Направляющие'),
+                style: TextStyle(color: scheme.onSurface, fontSize: 13.5),
+              ),
+              subtitle: Text(
+                tr('Линейки по краям холста; линию тянуть из линейки, обратно в неё — удалить'),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+              ),
+            ),
+            SwitchListTile(
+              key: const ValueKey('sheet_outside_switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: widget.showOutsideCanvas,
+              onChanged: widget.onShowOutsideCanvasChanged,
+              title: Text(
+                tr('Слои за краем холста'),
+                style: TextStyle(color: scheme.onSurface, fontSize: 13.5),
+              ),
+              subtitle: Text(
+                tr('Игроку видно только то, что внутри рамки. С выключенным показом вылезший слой — пунктир, с включённым — та же картинка снаружи холста'),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+              ),
+            ),
+            SwitchListTile(
+              key: const ValueKey('canvas_resize_lock_toggle'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: widget.canvasEdgeResizeUnlocked,
+              onChanged: widget.onCanvasEdgeResizeUnlockedChanged,
+              title: Text(
+                tr('Ручной ресайз холста'),
+                style: TextStyle(color: scheme.onSurface, fontSize: 13.5),
+              ),
+              subtitle: Text(
+                tr('Показать ручки по краям холста; выключено по умолчанию, чтобы не задеть при зуме пальцем'),
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11.5),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Общая сворачиваемая секция инспектора в стиле Blender: компактная шапка
+/// со стрелкой раскрытия `▾/▸`, кратким значением состояния и подсказкой `ⓘ`.
+class _BlenderAccordionSection extends StatefulWidget {
+  const _BlenderAccordionSection({
+    this.sectionKey,
+    required this.title,
+    this.summary,
+    this.infoTooltip,
+    this.initiallyExpanded = false,
+    required this.children,
+  });
+
+  final Key? sectionKey;
+  final String title;
+  final String? summary;
+  final String? infoTooltip;
+  final bool initiallyExpanded;
+  final List<Widget> children;
+
+  @override
+  State<_BlenderAccordionSection> createState() =>
+      _BlenderAccordionSectionState();
+}
+
+class _BlenderAccordionSectionState extends State<_BlenderAccordionSection> {
+  late bool _expanded;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initiallyExpanded;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      key: widget.sectionKey,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.38)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              child: Row(
+                children: [
+                  Icon(
+                    _expanded
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.keyboard_arrow_right_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: scheme.onSurface,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (!_expanded &&
+                      widget.summary != null &&
+                      widget.summary!.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 96),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHigh,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          widget.summary!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: scheme.primary,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (widget.infoTooltip != null) ...[
+                    const SizedBox(width: 4),
+                    Tooltip(
+                      message: widget.infoTooltip!,
+                      child: Icon(
+                        Icons.info_outline_rounded,
+                        size: 14,
+                        color: scheme.outline,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (_expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: widget.children,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FolderNameDialog extends StatefulWidget {
+  const _FolderNameDialog({
+    required this.title,
+    required this.initial,
+    required this.confirmLabel,
+  });
+
+  final String title;
+  final String initial;
+  final String confirmLabel;
+
+  @override
+  State<_FolderNameDialog> createState() => _FolderNameDialogState();
+}
+
+class _FolderNameDialogState extends State<_FolderNameDialog> {
+  late final TextEditingController _ctl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctl = TextEditingController(text: widget.initial);
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _ctl,
+        decoration: InputDecoration(labelText: tr('Название папки')),
+        onSubmitted: (v) => Navigator.pop(context, v.trim()),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Отмена')),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _ctl.text.trim()),
+          child: Text(widget.confirmLabel),
+        ),
+      ],
+    );
+  }
 }

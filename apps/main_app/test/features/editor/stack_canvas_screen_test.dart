@@ -637,7 +637,9 @@ void main() {
       // opacity, поворот, масштаб и — только для текстового слоя — размер шрифта.
       expect(find.byType(Slider), findsNWidgets(4));
       expect(
-        find.textContaining('ось-выровненным'),
+        find.byWidgetPredicate(
+          (w) => w is Tooltip && (w.message?.contains('ось-выровненным') ?? false),
+        ),
         findsOneWidget,
         reason: 'подсказка про поворот только на отрисовку',
       );
@@ -1820,6 +1822,15 @@ void main() {
     Future<void> toggleGrid(WidgetTester tester) async {
       await tester.tap(find.byIcon(Icons.aspect_ratio_rounded));
       await tester.pumpAndSettle();
+      final viewSection = find.byKey(const ValueKey('doc_section_view'));
+      await tester.ensureVisible(viewSection);
+      await tester.tap(
+        find.descendant(
+          of: viewSection,
+          matching: find.text('Вид и привязки холста').first,
+        ),
+      );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(
         find.byKey(const ValueKey('sheet_grid_switch')),
       );
@@ -1868,6 +1879,15 @@ void main() {
     testWidgets('выбор шага сетки живёт в свойствах канваса', (tester) async {
       await pumpCanvas(tester, stack: _stackSingle());
       await tester.tap(find.byIcon(Icons.aspect_ratio_rounded));
+      await tester.pumpAndSettle();
+      final viewSection = find.byKey(const ValueKey('doc_section_view'));
+      await tester.ensureVisible(viewSection);
+      await tester.tap(
+        find.descendant(
+          of: viewSection,
+          matching: find.text('Вид и привязки холста').first,
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('40 px'), findsNothing, reason: 'сетка ещё выключена');
@@ -1963,6 +1983,15 @@ void main() {
     Future<void> toggleOutside(WidgetTester tester) async {
       await tester.tap(find.byIcon(Icons.aspect_ratio_rounded));
       await tester.pumpAndSettle();
+      final viewSection = find.byKey(const ValueKey('doc_section_view'));
+      await tester.ensureVisible(viewSection);
+      await tester.tap(
+        find.descendant(
+          of: viewSection,
+          matching: find.text('Вид и привязки холста').first,
+        ),
+      );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(
         find.byKey(const ValueKey('sheet_outside_switch')),
       );
@@ -2010,7 +2039,7 @@ void main() {
 
     double canvasScale(WidgetTester tester) =>
         tester.getRect(
-          find.byKey(const ValueKey('canvas_edge_handle')),
+          find.byKey(const ValueKey('stack_children_layer')),
         ).width /
         kStackCanvasWidth;
 
@@ -2191,10 +2220,30 @@ void main() {
       expect(fieldText(tester, 'Высота холста'), '4000');
     });
 
+    Future<void> unlockEdgeResize(WidgetTester tester) async {
+      await openCanvasProps(tester);
+      final viewSection = find.byKey(const ValueKey('doc_section_view'));
+      await tester.ensureVisible(viewSection);
+      await tester.tap(
+        find.descendant(
+          of: viewSection,
+          matching: find.text('Вид и привязки холста').first,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const ValueKey('canvas_resize_lock_toggle'));
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await closeSheet(tester);
+    }
+
     testWidgets('холст тянется за нижний край и край идёт под пальцем', (
       tester,
     ) async {
       await pumpCanvas(tester);
+      await unlockEdgeResize(tester);
       final handle = find.byKey(const ValueKey('canvas_edge_handle'));
 
       final g = await tester.startGesture(tester.getCenter(handle));
@@ -2230,6 +2279,7 @@ void main() {
       tester,
     ) async {
       await pumpCanvas(tester);
+      await unlockEdgeResize(tester);
       final handle = find.byKey(const ValueKey('canvas_right_handle'));
 
       final g = await tester.startGesture(tester.getCenter(handle));
@@ -2270,6 +2320,7 @@ void main() {
         tester,
         stack: _stack(stackHeight: 1200),
       );
+      await unlockEdgeResize(tester);
       final handle = find.byKey(const ValueKey('canvas_right_handle'));
 
       final g = await tester.startGesture(tester.getCenter(handle));
@@ -2301,7 +2352,7 @@ void main() {
       // по ней должен работать как тап по пустому месту, а не упираться в
       // оверлей.
       final canvasTop = tester
-          .getTopLeft(find.byKey(const ValueKey('canvas_right_handle')))
+          .getTopLeft(find.byKey(const ValueKey('stack_children_layer')))
           .dy;
       await tester.tapAt(Offset(400, canvasTop - 30));
       await tester.pump(const Duration(milliseconds: 400));
@@ -2314,6 +2365,7 @@ void main() {
 
     testWidgets('escape бросает тягу холста без правки', (tester) async {
       await pumpCanvas(tester);
+      await unlockEdgeResize(tester);
       final handle = find.byKey(const ValueKey('canvas_edge_handle'));
       final start = tester.getCenter(handle);
 
@@ -2353,6 +2405,15 @@ void main() {
         stack: _stack().copyWith(backgroundColor: const Color(0x14000000)),
       );
       await tester.tap(find.byIcon(Icons.aspect_ratio_rounded));
+      await tester.pumpAndSettle();
+      final bgSection = find.byKey(const ValueKey('doc_section_background'));
+      await tester.ensureVisible(bgSection);
+      await tester.tap(
+        find.descendant(
+          of: bgSection,
+          matching: find.text('Фон стека').first,
+        ),
+      );
       await tester.pumpAndSettle();
 
       // Шит длинный: после ряда чипов масштаба кнопка уезжает за нижний край
@@ -3281,20 +3342,24 @@ void main() {
       expect(scroller.scrollDirection, Axis.horizontal);
     });
 
-    testWidgets('на 320 px панель берёт не больше 70 %', (tester) async {
-      await pumpPhone(tester, width: 320);
-      await openPanel(tester);
-      await tester.pump();
+    testWidgets(
+      'на 320 px панель слоёв открывается снизу и не сжимает ширину холста',
+      (tester) async {
+        await pumpPhone(tester, width: 320);
+        await openPanel(tester);
+        await tester.pump();
 
-      // Раньше тут было clamp(180, 160): нижняя граница выше верхней, и
-      // ListTile ещё и падал на «хвост съел всю ширину».
-      expect(tester.takeException(), isNull);
-      final row = tester.getRect(layerTile('a'));
-      expect(row.width, lessThanOrEqualTo(320 * 0.7));
-      // Подпись слоя должна читаться, а не схлопываться в один знак.
-      expect(find.text('a'), findsWidgets);
-      expect(row.width, greaterThan(180));
-    });
+        expect(tester.takeException(), isNull);
+        final row = tester.getRect(layerTile('a'));
+        expect(find.text('a'), findsWidgets);
+        expect(row.width, greaterThan(180));
+        expect(row.top, greaterThan(720 * 0.45));
+        final canvasRect = tester.getRect(
+          find.byKey(const ValueKey('stack_children_layer')),
+        );
+        expect(canvasRect.width, closeTo(320, 2));
+      },
+    );
   });
 
   group('замеры при ресайзе', () {
@@ -3453,14 +3518,12 @@ void main() {
       tester,
     ) async {
       await pumpCanvas(tester);
-      // Полоса ручки лежит на нижнем крае холста и равна ему по ширине — из
-      // неё и достаём масштаб с началом координат, чтобы не зашивать экранные
-      // пиксели под конкретное окно теста.
+      // Калибруем координаты напрямую по прямоугольнику холста на экране.
       final band = tester.getRect(
-        find.byKey(const ValueKey('canvas_edge_handle')),
+        find.byKey(const ValueKey('stack_children_layer')),
       );
       final scale = band.width / kStackCanvasWidth;
-      final origin = Offset(band.left, band.center.dy - 240 * scale);
+      final origin = band.topLeft;
       Offset atStack(double x, double y) =>
           origin + Offset(x * scale, y * scale);
 
@@ -3494,11 +3557,9 @@ void main() {
       // может, и меню добавления там открывать нечего.
       await pumpCanvas(tester);
       final band = tester.getRect(
-        find.byKey(const ValueKey('canvas_edge_handle')),
+        find.byKey(const ValueKey('stack_children_layer')),
       );
-      final scale = band.width / kStackCanvasWidth;
-      final canvasTop = band.center.dy - 240 * scale;
-      final at = Offset(band.center.dx, canvasTop - 40);
+      final at = Offset(band.center.dx, band.top - 40);
 
       await tester.tapAt(at);
       await tester.pump(const Duration(milliseconds: 50));
@@ -3525,10 +3586,10 @@ void main() {
         ),
       );
       final band = tester.getRect(
-        find.byKey(const ValueKey('canvas_edge_handle')),
+        find.byKey(const ValueKey('stack_children_layer')),
       );
       final scale = band.width / 400;
-      final origin = Offset(band.left, band.center.dy - 240 * scale);
+      final origin = band.topLeft;
       // Слой 'a' занимает stack (16, 8)…(116, 48).
       await tester.tapAt(origin + const Offset(66, 28) * scale);
       await tester.pump(const Duration(milliseconds: 400));
@@ -3546,10 +3607,10 @@ void main() {
       // только тащить и смотреть, что записалось.
       await pumpCanvas(tester, stack: _stackSingle());
       final band = tester.getRect(
-        find.byKey(const ValueKey('canvas_edge_handle')),
+        find.byKey(const ValueKey('stack_children_layer')),
       );
       final scale = band.width / kStackCanvasWidth;
-      final origin = Offset(band.left, band.center.dy - 240 * scale);
+      final origin = band.topLeft;
       final at = origin + const Offset(66, 28) * scale;
 
       double liveLeft() => double.parse(ribbonField(tester, 'x'));
@@ -3623,15 +3684,13 @@ void main() {
         m: tester.getRect(find.byKey(ValueKey('handle_a-resize$m'))).center,
     };
 
-    /// Калибровка stack → экран по полоске края холста: она лежит ровно на
-    /// нижней границе и равна холсту по ширине, поэтому экранные пиксели под
-    /// конкретное окно теста зашивать не нужно.
+    /// Калибровка stack → экран напрямую по прямоугольнику холста.
     Offset Function(double x, double y) atStack(WidgetTester tester) {
       final band = tester.getRect(
-        find.byKey(const ValueKey('canvas_edge_handle')),
+        find.byKey(const ValueKey('stack_children_layer')),
       );
       final scale = band.width / kStackCanvasWidth;
-      final origin = Offset(band.left, band.center.dy - 240 * scale);
+      final origin = band.topLeft;
       return (x, y) => origin + Offset(x * scale, y * scale);
     }
 
