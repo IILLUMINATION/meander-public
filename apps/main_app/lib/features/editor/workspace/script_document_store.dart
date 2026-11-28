@@ -127,7 +127,7 @@ class ScriptDocumentStore {
     }
     final data = await s.readJson(found) ?? <String, dynamic>{};
     final blocksJson = data['blocks'] as List<dynamic>? ?? const [];
-    _layout = _readLayout(data['layout']);
+    _layout = parseLayout(data['layout']);
     return ScriptDocument(
       name: data['name'] as String? ?? '',
       blocks: ScriptParser.parseBlocks(blocksJson),
@@ -191,9 +191,9 @@ class ScriptDocumentStore {
     ]);
   }
 
-  /// `layout` из файла: `{id: {x, y}}`. Мусорные записи (старые версии,
-  /// ручная правка) пропускаются — расстановка не должна ронять редактор.
-  static Map<String, Offset> _readLayout(Object? raw) {
+  /// `layout` из файла или clipboard JSON: `{id: {x, y}}`. Мусорные записи
+  /// (старые версии, ручная правка) пропускаются — редактор не должен падать.
+  static Map<String, Offset> parseLayout(Object? raw) {
     if (raw is! Map) return const {};
     final out = <String, Offset>{};
     for (final entry in raw.entries) {
