@@ -13,7 +13,8 @@ import 'package:canvas_app/features/resources/services/resource_service.dart';
 import 'package:canvas_app/features/editor/screens/visual_script_editor/expression_editor_screen.dart';
 import 'package:canvas_app/features/editor/screens/button_style_editor_screen.dart';
 import 'package:canvas_app/features/editor/screens/button_style_presets_screen.dart';
-import 'package:canvas_app/shared/dialogs/show_app_dialog.dart';
+import 'package:canvas_app/features/resources/screens/markdown_editor_screen.dart';
+import 'package:mnd_player/services/font_service.dart';
 import 'package:mnd_player/widgets/content_display_factory.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
@@ -71,6 +72,7 @@ class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
   String? _scriptPath;
   final Map<String, String> _resourceNames = {};
   bool? _wrapTextOverride;
+  String? _fontFamily;
   ButtonStyleConfig? _buttonStyle;
   String _styleChoice = 'default';
   List<_SavedButtonPreset> _customButtonPresets = const [];
@@ -91,6 +93,10 @@ class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
     _targetNodeId = widget.initialTarget ?? existing?.targetNodeId;
     _scriptPath = existing?.scriptTriggers?['onPress'];
     _wrapTextOverride = existing?.wrapTextOverride;
+    _fontFamily = existing?.fontFamily;
+    if (_fontFamily != null && _fontFamily!.trim().isNotEmpty) {
+      unawaited(FontService.loadQuestFont(widget.questId, _fontFamily!));
+    }
     _buttonStyle = existing?.buttonStyle;
     if (_buttonStyle != null) {
       final presetId = _buttonStyle!.presetId;
@@ -182,14 +188,37 @@ class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
     _resolveTargetNodeTitle();
   }
 
+  void _applyMarkdownResult(MarkdownEditorResult result) {
+    if (_textController.text == result.text &&
+        _fontFamily == result.fontFamily) {
+      return;
+    }
+    setState(() {
+      _textController.text = result.text;
+      _fontFamily = result.fontFamily;
+    });
+  }
+
   Future<void> _editButtonText() async {
-    final value = await _showPlainTextDialog(
+    final buttonId = widget.existingItem?.id ?? widget.draftId ?? 'new';
+    final result = await EditorNestedDocuments.open<MarkdownEditorResult>(
+      context,
+      questId: widget.questId,
+      identity: 'button-text:${widget.currentNodeId}:$buttonId',
       title: tr('Текст кнопки'),
-      initialValue: _textController.text,
+      builder: (_) => MarkdownEditorScreen(
+        initialText: _textController.text,
+        questId: widget.questId,
+        initialFontFamily: _fontFamily,
+        supportsTextSize: false,
+        onChanged: (result) {
+          if (!mounted) return;
+          _applyMarkdownResult(result);
+        },
+      ),
     );
-    if (value != null) {
-      if (!mounted) return;
-      setState(() => _textController.text = value);
+    if (result != null && mounted) {
+      _applyMarkdownResult(result);
     }
   }
 
@@ -575,6 +604,7 @@ class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
       flex: widget.existingItem?.flex ?? 1,
       wrapText: widget.existingItem?.wrapText ?? true,
       wrapTextOverride: _wrapTextOverride,
+      fontFamily: _fontFamily,
       buttonStyle: _buttonStyle,
     );
   }
@@ -592,35 +622,6 @@ class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
     );
   }
 
-  Future<String?> _showPlainTextDialog({
-    required String title,
-    String initialValue = '',
-  }) {
-    final controller = TextEditingController(text: initialValue);
-    return showAppDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLines: 3,
-          decoration: const InputDecoration(border: OutlineInputBorder()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(tr('Отмена')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text),
-            child: Text(tr('ОК')),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildStylePreview({String? sampleText}) {
     final text =
         sampleText ??
@@ -635,7 +636,7 @@ class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
         // Тот же порядок, что в игре: свой стиль кнопки, иначе стиль квеста,
         // иначе встроенное стекло (#159).
         styleConfig: _buttonStyle ?? _questDefaultStyle,
-        fontFamily: null,
+        fontFamily: FontService.resolveFamily(widget.questId, _fontFamily),
         questId: widget.questId,
       ),
     );
