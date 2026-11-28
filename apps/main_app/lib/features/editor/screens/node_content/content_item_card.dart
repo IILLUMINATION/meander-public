@@ -819,6 +819,90 @@ class ContentItemCard extends StatelessWidget {
     );
   }
 
+  Widget _buildMarkdownPreview(
+    BuildContext context, {
+    required String rawText,
+    required TextStyle baseStyle,
+    required TextAlign textAlign,
+    required CrossAxisAlignment crossAxisAlignment,
+    EdgeInsets linesMargin = const EdgeInsets.symmetric(vertical: 2),
+    int? maxLength,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final display = maxLength != null && rawText.length > maxLength
+        ? '${rawText.substring(0, maxLength)}...'
+        : rawText;
+    final markdownText = preserveMarkdownHardLineBreaks(display);
+
+    // Фрагментная `[outline=…]` рисуется штриховым слоем, как в игре:
+    // копии глифа со сдвигом давали раздвоенный контур.
+    MarkdownConfig configFor({bool strokeLayer = false}) => MarkdownConfig(
+      configs: [
+        PConfig(
+          textStyle: strokeLayer
+              ? baseStyle.copyWith(
+                  color: null,
+                  foreground: transparentTextOutlineStroke,
+                )
+              : baseStyle,
+        ),
+        ListConfig(
+          marginLeft: 18.0,
+          marginBottom: 0.0,
+          marker: safeListMarker(baseStyle.color ?? scheme.onSurface),
+        ),
+        CheckBoxConfig(
+          builder: safeCheckboxBuilder(baseStyle.color ?? scheme.onSurface),
+        ),
+        BlockquoteConfig(
+          textColor: scheme.onSurfaceVariant,
+          sideColor: scheme.onSurfaceVariant,
+        ),
+      ],
+    );
+
+    Widget layer({bool strokeLayer = false}) => DefaultTextStyle.merge(
+      textAlign: textAlign,
+      style: strokeLayer
+          ? baseStyle.copyWith(
+              color: null,
+              foreground: transparentTextOutlineStroke,
+            )
+          : baseStyle,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: crossAxisAlignment,
+        children:
+            createColorMarkdownGenerator(
+              linesMargin: linesMargin,
+              questId: questId,
+              outlineMode: strokeLayer
+                  ? TextOutlineMode.stroke
+                  : TextOutlineMode.none,
+            ).buildWidgets(
+              markdownText,
+              config: configFor(strokeLayer: strokeLayer),
+            ),
+      ),
+    );
+
+    if (!hasInlineOutline(markdownText)) return layer();
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned.fill(
+          child: Align(
+            alignment: textAlign == TextAlign.center
+                ? Alignment.topCenter
+                : Alignment.topLeft,
+            child: layer(strokeLayer: true),
+          ),
+        ),
+        layer(),
+      ],
+    );
+  }
+
   Widget _buildItemContent(
     ContentItem item,
     BuildContext context,
@@ -827,72 +911,32 @@ class ContentItemCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     switch (item.type) {
       case 'text':
-        final rawText = item.text ?? '';
-        final display = rawText.length > 200
-            ? '${rawText.substring(0, 200)}...'
-            : rawText;
-        final markdownText = preserveMarkdownHardLineBreaks(display);
-
-        // Фрагментная `[outline=…]` рисуется штриховым слоем, как в игре:
-        // копии глифа со сдвигом давали раздвоенный контур.
-        MarkdownConfig configFor({bool strokeLayer = false}) => MarkdownConfig(
-          configs: [
-            PConfig(
-              textStyle: strokeLayer
-                  ? TextStyle(
-                      fontSize: 14,
-                      height: 1.3,
-                      foreground: transparentTextOutlineStroke,
-                    )
-                  : TextStyle(
-                      color: scheme.onSurface,
-                      fontSize: 14,
-                      height: 1.3,
-                    ),
-            ),
-            ListConfig(
-              marginLeft: 18.0,
-              marginBottom: 0.0,
-              marker: safeListMarker(scheme.onSurface),
-            ),
-            CheckBoxConfig(builder: safeCheckboxBuilder(scheme.onSurface)),
-            BlockquoteConfig(
-              textColor: scheme.onSurfaceVariant,
-              sideColor: scheme.onSurfaceVariant,
-            ),
-          ],
-        );
-
-        Widget layer({bool strokeLayer = false}) => Column(
+        return _buildMarkdownPreview(
+          context,
+          rawText: item.text ?? '',
+          baseStyle: TextStyle(
+            color: scheme.onSurface,
+            fontSize: 14,
+            height: 1.3,
+          ),
+          textAlign: TextAlign.start,
           crossAxisAlignment: CrossAxisAlignment.start,
-          children:
-              createColorMarkdownGenerator(
-                linesMargin: const EdgeInsets.symmetric(vertical: 2),
-                questId: questId,
-                outlineMode: strokeLayer
-                    ? TextOutlineMode.stroke
-                    : TextOutlineMode.none,
-              ).buildWidgets(
-                markdownText,
-                config: configFor(strokeLayer: strokeLayer),
-              ),
-        );
-
-        if (!hasInlineOutline(markdownText)) return layer();
-        return Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned.fill(
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: layer(strokeLayer: true),
-              ),
-            ),
-            layer(),
-          ],
+          maxLength: 200,
         );
 
       case 'button':
+        final label = (item.text != null && item.text!.isNotEmpty)
+            ? item.text!
+            : tr('Кнопка');
+        final buttonStyle =
+            Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: scheme.onSecondaryContainer,
+              fontWeight: FontWeight.w700,
+            ) ??
+            TextStyle(
+              color: scheme.onSecondaryContainer,
+              fontWeight: FontWeight.w700,
+            );
         return Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
@@ -900,13 +944,13 @@ class ContentItemCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             color: scheme.secondaryContainer,
           ),
-          child: Text(
-            item.text ?? tr('Кнопка'),
+          child: _buildMarkdownPreview(
+            context,
+            rawText: label,
+            baseStyle: buttonStyle,
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-              color: scheme.onSecondaryContainer,
-              fontWeight: FontWeight.w700,
-            ),
+            crossAxisAlignment: CrossAxisAlignment.center,
+            linesMargin: EdgeInsets.zero,
           ),
         );
       case 'image':
@@ -1102,9 +1146,17 @@ class ContentItemCard extends StatelessWidget {
                           bottomRight: Radius.circular(16),
                         ),
                       ),
-                      child: Text(
-                        displayText,
-                        style: TextStyle(color: scheme.onSurface, fontSize: 14),
+                      child: _buildMarkdownPreview(
+                        context,
+                        rawText: displayText,
+                        baseStyle: TextStyle(
+                          color: scheme.onSurface,
+                          fontSize: 14,
+                          height: 1.3,
+                        ),
+                        textAlign: TextAlign.start,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        linesMargin: EdgeInsets.zero,
                       ),
                     ),
                   ],
@@ -1142,12 +1194,17 @@ class ContentItemCard extends StatelessWidget {
                           bottomRight: Radius.circular(16),
                         ),
                       ),
-                      child: Text(
-                        displayText,
-                        style: TextStyle(
+                      child: _buildMarkdownPreview(
+                        context,
+                        rawText: displayText,
+                        baseStyle: TextStyle(
                           color: scheme.onPrimaryContainer,
                           fontSize: 14,
+                          height: 1.3,
                         ),
+                        textAlign: TextAlign.start,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        linesMargin: EdgeInsets.zero,
                       ),
                     ),
                   ],
