@@ -76,37 +76,70 @@ class StackPinBoxEditor extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _PositionGrid(
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final grid = _PositionGrid(
               boxSize: Size(rect.width, rect.height),
               viewport: viewport,
               active: _isAt,
               onTap: (fx, fy) => _applyAnchors([fx, fy, fx, fy]),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _StretchChip(
-                    label: tr('по ширине'),
-                    selected: stack.stackPinStretchesWidth,
-                    onToggle: () => _toggleStretch(width: true),
-                  ),
-                  const SizedBox(height: 6),
-                  _StretchChip(
-                    label: tr('по высоте'),
-                    selected: stack.stackPinStretchesHeight,
-                    onToggle: () => _toggleStretch(width: false),
-                  ),
-                  const SizedBox(height: 8),
-                  _ScreenPreview(rect: rect, viewport: viewport),
-                ],
+            );
+            final stretchChips = [
+              _StretchChip(
+                label: tr('по ширине'),
+                selected: stack.stackPinStretchesWidth,
+                onToggle: () => _toggleStretch(width: true),
               ),
-            ),
-          ],
+              const SizedBox(height: 6),
+              _StretchChip(
+                label: tr('по высоте'),
+                selected: stack.stackPinStretchesHeight,
+                onToggle: () => _toggleStretch(width: false),
+              ),
+            ];
+            if (constraints.maxWidth < 290) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      grid,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.topRight,
+                          child: _ScreenPreview(
+                            rect: rect,
+                            viewport: viewport,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ...stretchChips,
+                ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                grid,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ...stretchChips,
+                      const SizedBox(height: 8),
+                      _ScreenPreview(rect: rect, viewport: viewport),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         ),
         const SizedBox(height: 10),
         Row(
@@ -355,9 +388,12 @@ class _StretchChip extends StatelessWidget {
                   : Theme.of(context).colorScheme.onSurfaceVariant,
             ),
             const SizedBox(width: 6),
-            Text(
-              trf('Растянуть {label}', {'label': label}),
-              style: const TextStyle(fontSize: 12),
+            Flexible(
+              child: Text(
+                trf('Растянуть {label}', {'label': label}),
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
             ),
           ],
         ),

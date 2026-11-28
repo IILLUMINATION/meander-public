@@ -707,6 +707,136 @@ class StackCanvasSession extends ChangeNotifier {
     return true;
   }
 
+  /// Все имена папок слоёв в порядке первого появления (снизу вверх / в children).
+  Set<String> get folderNames => {
+    for (final c in children)
+      if (c.folderName != null && c.folderName!.isNotEmpty) c.folderName!,
+  };
+
+  /// Первое свободное имя «Папка N», не занятое ни в слоях, ни в [extra].
+  String nextFolderName({Set<String> extra = const {}}) {
+    final taken = {...folderNames, ...extra};
+    for (var n = 1; ; n++) {
+      final candidate = trf('Папка {n}', {'n': n});
+      if (!taken.contains(candidate)) return candidate;
+    }
+  }
+
+  /// Поместить слой (или убрать при [folder] == null) в папку.
+  bool setLayerFolder(String id, String? folder) {
+    return moveLayersToFolder({id}, folder);
+  }
+
+  /// Переместить набор слоёв в папку (или вывести в корень при [folder] == null).
+  bool moveLayersToFolder(Set<String> ids, String? folder) {
+    if (ids.isEmpty) return false;
+    final clean = folder?.trim();
+    final target = (clean == null || clean.isEmpty) ? null : clean;
+    final changed = children.any(
+      (c) => ids.contains(c.id) && c.folderName != target,
+    );
+    if (!changed) return false;
+    commit(
+      _stack.copyWith(
+        children: [
+          for (final c in children)
+            if (ids.contains(c.id))
+              (target == null
+                  ? c.copyWith(clearFolderName: true)
+                  : c.copyWith(folderName: target))
+            else
+              c,
+        ],
+      ),
+      kind: StackEditKind.group,
+      label: target == null ? tr('вывод из папки') : tr('перемещение в папку'),
+    );
+    return true;
+  }
+
+  /// Переименовать папку на всех её слоях одним шагом undo.
+  bool renameFolder(String from, String to) {
+    final name = to.trim();
+    if (name.isEmpty || name == from) return false;
+    if (!children.any((c) => c.folderName == from)) return false;
+    commit(
+      _stack.copyWith(
+        children: [
+          for (final c in children)
+            if (c.folderName == from) c.copyWith(folderName: name) else c,
+        ],
+      ),
+      kind: StackEditKind.group,
+      label: tr('имя папки'),
+    );
+    return true;
+  }
+
+  /// Расформировать папку: все слои из [folder] выходят в корень.
+  bool dissolveFolder(String folder) {
+    if (!children.any((c) => c.folderName == folder)) return false;
+    commit(
+      _stack.copyWith(
+        children: [
+          for (final c in children)
+            if (c.folderName == folder) c.copyWith(clearFolderName: true) else c,
+        ],
+      ),
+      kind: StackEditKind.group,
+      label: tr('удаление папки'),
+    );
+    return true;
+  }
+
+  /// Показать или скрыть все слои в папке одним шагом undo.
+  bool setFolderHidden(String folder, bool hidden) {
+    final changed = children.any(
+      (c) => c.folderName == folder && c.isHidden != hidden,
+    );
+    if (!changed) return false;
+    commit(
+      _stack.copyWith(
+        children: [
+          for (final c in children)
+            if (c.folderName == folder) c.copyWith(isHidden: hidden) else c,
+        ],
+      ),
+      kind: StackEditKind.style,
+      label: tr('видимость папки'),
+    );
+    return true;
+  }
+
+  /// Заблокировать или разблокировать все слои в папке одним шагом undo.
+  bool setFolderLocked(String folder, bool locked) {
+    final changed = children.any(
+      (c) => c.folderName == folder && c.locked != locked,
+    );
+    if (!changed) return false;
+    commit(
+      _stack.copyWith(
+        children: [
+          for (final c in children)
+            if (c.folderName == folder) c.copyWith(locked: locked) else c,
+        ],
+      ),
+      kind: StackEditKind.style,
+      label: tr('блокировка папки'),
+    );
+    // Снимаем выделение с заблокированных слоёв.
+    if (locked) {
+      final lockedIds = {
+        for (final c in children)
+          if (c.folderName == folder) c.id,
+      };
+      if (_selected.any(lockedIds.contains)) {
+        _selected.removeAll(lockedIds);
+        notifyListeners();
+      }
+    }
+    return true;
+  }
+
   /// Дать слою имя (или снять его пустой строкой). Имя нужно панели слоёв:
   /// без него подпись строится из текста/имени файла, и в списке десять
   /// «Картинка» подряд. Одно нажатие «Переименовать» — один шаг истории.

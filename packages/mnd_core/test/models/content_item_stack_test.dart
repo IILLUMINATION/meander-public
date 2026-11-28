@@ -417,6 +417,22 @@ void main() {
     expect(cleared.toJson().containsKey('layerName'), isFalse);
   });
 
+  test('folderName: папка слоя доживает до json и обратно', () {
+    final plain = ContentItem(id: 'c1', type: 'text', text: 'hi');
+    expect(plain.folderName, isNull);
+    expect(plain.toJson().containsKey('folderName'), isFalse);
+
+    final inFolder = plain.copyWith(folderName: 'Фон');
+    expect(inFolder.folderName, 'Фон');
+    expect(ContentItem.fromJson(inFolder.toJson()).folderName, 'Фон');
+
+    // Сброс папки — только через clearFolderName.
+    expect(inFolder.copyWith(folderName: null).folderName, 'Фон');
+    final cleared = inFolder.copyWith(clearFolderName: true);
+    expect(cleared.folderName, isNull);
+    expect(cleared.toJson().containsKey('folderName'), isFalse);
+  });
+
   test('направляющие доживают до json и обратно', () {
     final plain = ContentItem(id: 's1', type: 'stack');
     expect(plain.guidesX, isNull);

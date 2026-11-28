@@ -706,6 +706,11 @@ class ContentItem {
   /// Для плеера не значит ничего — как [groupName].
   final String? layerName;
 
+  /// Имя папки слоёв в панели слоёв редактора стека. `null` — слой в корне.
+  /// В отличие от [groupName], не склеивает слои при клике/таске на холсте;
+  /// для плеера не значит ничего.
+  final String? folderName;
+
   /// Направляющие редактора канваса стека: вертикальные — расстояние от левого
   /// края холста, горизонтальные — от верхнего, в пикселях канваса. `null` —
   /// направляющих нет. Для плеера не значат ничего — как [layerName].
@@ -835,6 +840,7 @@ class ContentItem {
     this.scale = 1.0,
     this.groupName,
     this.layerName,
+    this.folderName,
     this.guidesX,
     this.guidesY,
     this.childImageRoundedCorners,
@@ -1357,6 +1363,8 @@ class ContentItem {
     bool clearGroupName = false,
     String? layerName,
     bool clearLayerName = false,
+    String? folderName,
+    bool clearFolderName = false,
     List<double>? guidesX,
     bool clearGuidesX = false,
     List<double>? guidesY,
@@ -1498,6 +1506,7 @@ class ContentItem {
       scale: scale ?? this.scale,
       groupName: clearGroupName ? null : (groupName ?? this.groupName),
       layerName: clearLayerName ? null : (layerName ?? this.layerName),
+      folderName: clearFolderName ? null : (folderName ?? this.folderName),
       guidesX: clearGuidesX ? null : (guidesX ?? this.guidesX),
       guidesY: clearGuidesY ? null : (guidesY ?? this.guidesY),
       childImageRoundedCorners: clearChildImageRoundedCorners
@@ -1673,6 +1682,7 @@ class ContentItem {
       scale: (json['scale'] as num?)?.toDouble() ?? 1.0,
       groupName: json['groupName'] as String?,
       layerName: json['layerName'] as String?,
+      folderName: json['folderName'] as String?,
       guidesX: _guides(json['guidesX']),
       guidesY: _guides(json['guidesY']),
       childImageRoundedCorners: json['childImageRoundedCorners'] as bool?,
@@ -1794,6 +1804,7 @@ class ContentItem {
     if (scale != 1.0) 'scale': scale,
     if (groupName != null) 'groupName': groupName,
     if (layerName != null) 'layerName': layerName,
+    if (folderName != null) 'folderName': folderName,
     if (guidesX != null && guidesX!.isNotEmpty) 'guidesX': guidesX,
     if (guidesY != null && guidesY!.isNotEmpty) 'guidesY': guidesY,
     if (childImageRoundedCorners != null)

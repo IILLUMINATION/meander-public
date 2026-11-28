@@ -59,6 +59,10 @@ void main() {
   Future<void> openStackSheet(WidgetTester tester) async {
     await tester.tap(find.byIcon(Icons.aspect_ratio_rounded));
     await tester.pumpAndSettle();
+    final bgSection = find.byKey(const ValueKey('doc_section_background'));
+    await tester.ensureVisible(bgSection);
+    await tester.tap(find.descendant(of: bgSection, matching: find.text('Фон стека').first));
+    await tester.pumpAndSettle();
   }
 
   Finder chip(String fit) => find.byKey(ValueKey('stack_background_fit_$fit'));

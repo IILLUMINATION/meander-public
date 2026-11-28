@@ -22,7 +22,6 @@ final Map<String, String> enB2Editor3 = {
   'Срабатывает при клике на элемент': 'Triggers when the element is clicked',
   'Срабатывает, когда элемент становится видимым': 'Triggers when the element becomes visible',
   'Сразу несколько путей: переменная, ключ таблицы, ячейка сетки или * за всем сразу. Пустой список — событие срабатывает на любое изменение.': 'Several paths at once: a variable, a table key, a grid cell, or * for everything at once. An empty list — the event triggers on any change.',
-  'Стек · холст и фон': 'Stack · canvas and background',
   'Стиль перехода в эту ноду': 'Transition style into this node',
   'Столбцы строки: {{p0}_имя_столбца}, номер: {{_counter}}': 'Row columns: {{p0}_column_name}, number: {{_counter}}',
   'Существующая функция': 'Existing function',
