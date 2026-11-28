@@ -87,6 +87,18 @@ void main() {
     expect(view.fieldKinds, const [ScratchFieldKind.expression, null]);
   });
 
+  test('условие подписывает «то» в шапке и «Иначе» только на второй ветке', () {
+    final condition = ConditionBlock();
+    final view = scratchViewOf(condition);
+    expect(view.title, tr('Если'));
+    expect(view.trailingTitle, tr('то'));
+
+    final branches = scratchBranchesOf(condition);
+    expect(branches, hasLength(2));
+    expect(branches[0].label, isNull);
+    expect(branches[1].label, tr('Иначе'));
+  });
+
   group('ветки', () {
     test('контейнер отдаёт ветки, лист — нет', () {
       expect(

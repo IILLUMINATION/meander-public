@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/painting.dart';
 
-import 'package:canvas_app/core/l10n/l10n.dart';
 import 'package:canvas_app/features/editor/screens/visual_script_editor/block_models.dart';
 
 import 'scratch_block_view.dart';
@@ -31,11 +30,10 @@ class ScratchMetrics {
   static const double padH = 12;
   static const double indent = 20;
   static const double gap = 0;
-  static const double branchLabelHeight = 22;
-  static const double branchGap = 4;
+  static const double branchArmHeight = 26;
   static const double tailHeight = 12;
-  static const double emptyHeight = 30;
-  static const double emptyWidth = 170;
+  static const double emptyHeight = 24;
+  static const double emptyWidth = 140;
   static const double rootGap = 34;
   static const double chipHeight = 22;
   static const double chipPadH = 8;
@@ -65,8 +63,9 @@ class ScratchMetrics {
     height: 1.15,
   );
   static const TextStyle branchLabelStyle = TextStyle(
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: FontWeight.w700,
+    height: 1.15,
   );
 
   /// Высота шапки блока: у события добавлен подъём шляпы.
@@ -121,11 +120,12 @@ class ScratchTextMeter {
   }
 }
 
-enum ScratchRowKind { head, branchLabel, empty }
+enum ScratchRowKind { head }
 
-/// Строка раскладки: шапка блока, подпись ветки или пустая ветка.
+/// Строка раскладки: шапка блока.
 ///
-/// `tail` отдельной строкой не нужен: хвост C-блока рисуется его frame'ом.
+/// Пустые ветки и перемычки («Иначе») хранятся во фрейме и слотах контейнера,
+/// а не лишними текстовыми строками.
 class ScratchRow {
   const ScratchRow({
     required this.block,
@@ -158,37 +158,57 @@ class ScratchRow {
   final List<VisualScriptBlock>? ownerList;
   final int index;
 
-  /// Подпись ветки или текст пустой ветки.
+  /// Подпись (для совместимости/отладки).
   final String? label;
 
   /// Ключ ветки (`<id>:<номер>`) — по нему painter и drop находят одну ветку.
   final String? branchKey;
 }
 
-/// Контейнер (событие, условие, цикл, кроссфейд): его C-форма и вырез тела.
+/// Разделительная цветная перемычка между ветками E-блока (например, «Иначе»).
+class ScratchBranchArm {
+  const ScratchBranchArm({required this.rect, this.label});
+
+  final Rect rect;
+  final String? label;
+}
+
+/// Контейнер (условие, цикл, кроссфейд): его C/E-форма и вырезы веток.
 class ScratchContainerFrame {
   const ScratchContainerFrame({
     required this.block,
     required this.rect,
-    required this.body,
+    required this.mouths,
+    this.arms = const [],
     required this.depth,
   });
 
   final VisualScriptBlock block;
 
-  /// Полный прямоугольник C-блока, включая хвост.
+  /// Полный прямоугольник C/E-блока, включая перемычки и хвост.
   final Rect rect;
 
-  /// Вырез: сюда попадает тело (дети). Правая граница выходит за frame —
-  /// C-форма открыта справа, как в Scratch.
-  final Rect body;
+  /// Вырезы веток (сверху вниз). Правая граница — правый край фрейма.
+  final List<Rect> mouths;
+
+  /// Перемычки между ветками (например, «Иначе» у условия).
+  final List<ScratchBranchArm> arms;
+
+  /// Первый вырез ветки: сюда попадает верхнее тело (совместимость и C-блоки).
+  Rect get body => mouths.first;
 
   final int depth;
 }
 
 /// Слот вставки: список-владелец и его область в мире.
 class ScratchListSlot {
-  ScratchListSlot({required this.key, required this.list, required this.rect});
+  ScratchListSlot({
+    required this.key,
+    required this.list,
+    required this.rect,
+    this.topSlop = 8.0,
+    this.bottomSlop = 8.0,
+  });
 
   final String key;
   final List<VisualScriptBlock> list;
@@ -196,6 +216,8 @@ class ScratchListSlot {
   /// Пересчитывается после размещения: у корня границы известны только
   /// когда разложены все блоки.
   Rect rect;
+  final double topSlop;
+  final double bottomSlop;
   final List<ScratchRow> rows = [];
 }
 
@@ -247,7 +269,8 @@ class ScratchLayout {
       }
     }
     if (lo > 0) lo -= 1;
-    while (lo > 0 && rows[lo - 1].rect.bottom >= view.top) {
+    final maxRowHeight = ScratchMetrics.headHeight + ScratchMetrics.hatRise;
+    while (lo > 0 && rows[lo - 1].rect.top >= view.top - maxRowHeight) {
       lo -= 1;
     }
     final result = <ScratchRow>[];
@@ -276,7 +299,8 @@ class ScratchLayout {
       if (point.dx < slot.rect.left - 6 || point.dx > slot.rect.right + 6) {
         continue;
       }
-      if (point.dy < slot.rect.top - 8 || point.dy > slot.rect.bottom + 8) {
+      if (point.dy < slot.rect.top - slot.topSlop ||
+          point.dy > slot.rect.bottom + slot.bottomSlop) {
         continue;
       }
       if (best == null || slot.rect.width < best.rect.width) best = slot;
@@ -312,6 +336,14 @@ class ScratchLayout {
     }
     return null;
   }
+
+  /// Полный прямоугольник C-блока (включая тело и нижний хвост) или null.
+  Rect? frameRectOf(String blockId) {
+    for (final frame in frames) {
+      if (frame.block.id == blockId) return frame.rect;
+    }
+    return null;
+  }
 }
 
 /// Раскладывает дерево блоков в плоский список прямоугольников.
@@ -333,6 +365,9 @@ double scratchHeadWidth(
           ScratchMetrics.minChipWidth,
           valueWidth(value) + ScratchMetrics.chipPadH * 2,
         );
+  }
+  if (view.trailingTitle != null && view.trailingTitle!.isNotEmpty) {
+    width += ScratchMetrics.chipGap + titleWidth(view.trailingTitle!);
   }
   return width;
 }
@@ -477,7 +512,10 @@ class ScratchLayoutEngine {
           ? math.max(own, childrenWidth)
           : math.max(
               own,
-              ScratchMetrics.indent + childrenWidth + ScratchMetrics.padH,
+              ScratchMetrics.indent +
+                  (childrenWidth > 0
+                      ? childrenWidth + ScratchMetrics.padH
+                      : 80.0),
             );
     }
     _blockWidths[block] = width;
@@ -496,12 +534,10 @@ class ScratchLayoutEngine {
       return height;
     }
     if (branches.isNotEmpty) {
-      height += ScratchMetrics.branchGap;
-      for (final branch in branches) {
-        if (branch.label != null) height += ScratchMetrics.branchLabelHeight;
-        final m = _measure(branch.blocks);
+      for (var i = 0; i < branches.length; i++) {
+        if (i > 0) height += ScratchMetrics.branchArmHeight;
+        final m = _measure(branches[i].blocks);
         height += m.height == 0 ? ScratchMetrics.emptyHeight : m.height;
-        height += ScratchMetrics.branchGap;
       }
       height += ScratchMetrics.tailHeight;
     }
@@ -613,111 +649,87 @@ class ScratchLayoutEngine {
       return;
     }
 
+    final mouths = <Rect>[];
+    final arms = <ScratchBranchArm>[];
+    var branchY = y + headHeight;
+    for (var b = 0; b < branches.length; b++) {
+      final branch = branches[b];
+      if (b > 0) {
+        arms.add(
+          ScratchBranchArm(
+            rect: Rect.fromLTWH(
+              x,
+              branchY,
+              width,
+              ScratchMetrics.branchArmHeight,
+            ),
+            label: branch.label,
+          ),
+        );
+        branchY += ScratchMetrics.branchArmHeight;
+      }
+
+      final key = '${block.id}:$b';
+      final measure = _measure(branch.blocks);
+      final mouthHeight = measure.height == 0
+          ? ScratchMetrics.emptyHeight
+          : measure.height;
+      mouths.add(
+        Rect.fromLTRB(
+          x + ScratchMetrics.indent,
+          branchY,
+          x + width,
+          branchY + mouthHeight,
+        ),
+      );
+      final branchSlot = ScratchListSlot(
+        key: key,
+        list: branch.blocks,
+        rect: Rect.fromLTRB(
+          x + ScratchMetrics.indent,
+          branchY,
+          x + width - ScratchMetrics.padH / 2,
+          branchY + mouthHeight,
+        ),
+        // Допуски разделены перемычкой между ветками (26 px), а снизу
+        // ограничены 2 px, чтобы нижний хвост (12 px) не перехватывался
+        // вложенной веткой — тогда бросок на хвост примагничивает снаружи.
+        topSlop: b == 0 ? 8.0 : 4.0,
+        bottomSlop: 2.0,
+      );
+      slots.add(branchSlot);
+
+      var childY = branchY;
+      for (var i = 0; i < branch.blocks.length; i++) {
+        final child = branch.blocks[i];
+        final childHeight = blockHeight(child);
+        _placeBlock(
+          block: child,
+          index: i,
+          list: branch.blocks,
+          x: x + ScratchMetrics.indent,
+          y: childY,
+          depth: depth + 1,
+          rows: rows,
+          frames: frames,
+          slots: slots,
+          slot: branchSlot,
+        );
+        childY += childHeight + ScratchMetrics.gap;
+      }
+      branchY += mouthHeight;
+    }
+
     final frame = Rect.fromLTRB(x, y, x + width, y + blockHeight(block));
     frames.add(
       ScratchContainerFrame(
         block: block,
         rect: frame,
-        body: Rect.fromLTRB(
-          x + ScratchMetrics.indent,
-          y + headHeight + ScratchMetrics.branchGap,
-          frame.right,
-          frame.bottom - ScratchMetrics.tailHeight,
-        ),
+        mouths: mouths,
+        arms: arms,
         depth: depth,
       ),
     );
-
-    var branchY = y + headHeight + ScratchMetrics.branchGap;
-    for (var b = 0; b < branches.length; b++) {
-      final branch = branches[b];
-      final key = '${block.id}:$b';
-      final branchRect = Rect.fromLTRB(
-        x + ScratchMetrics.indent,
-        branchY,
-        x + width - ScratchMetrics.padH / 2,
-        branchY +
-            (branch.label != null ? ScratchMetrics.branchLabelHeight : 0) +
-            (_measure(branch.blocks).height == 0
-                ? ScratchMetrics.emptyHeight
-                : _measure(branch.blocks).height),
-      );
-      final branchSlot = ScratchListSlot(
-        key: key,
-        list: branch.blocks,
-        rect: branchRect,
-      );
-      slots.add(branchSlot);
-
-      if (branch.label != null) {
-        rows.add(
-          ScratchRow(
-            block: block,
-            kind: ScratchRowKind.branchLabel,
-            rect: Rect.fromLTWH(
-              x + ScratchMetrics.indent + ScratchMetrics.padH / 2,
-              branchY,
-              math.max(
-                0,
-                width - ScratchMetrics.indent - ScratchMetrics.padH * 1.5,
-              ),
-              ScratchMetrics.branchLabelHeight,
-            ),
-            depth: depth + 1,
-            label: branch.label,
-            branchKey: key,
-          ),
-        );
-        branchY += ScratchMetrics.branchLabelHeight;
-      }
-
-      final measure = _measure(branch.blocks);
-      if (branch.blocks.isEmpty) {
-        rows.add(
-          ScratchRow(
-            block: block,
-            kind: ScratchRowKind.empty,
-            rect: Rect.fromLTWH(
-              x + ScratchMetrics.indent,
-              branchY,
-              math.min(
-                ScratchMetrics.emptyWidth,
-                math.max(
-                  80,
-                  width - ScratchMetrics.indent - ScratchMetrics.padH,
-                ),
-              ),
-              ScratchMetrics.emptyHeight,
-            ),
-            depth: depth + 1,
-            label: tr('перетащите блоки сюда'),
-            branchKey: key,
-          ),
-        );
-        branchY += ScratchMetrics.emptyHeight;
-      } else {
-        var childY = branchY;
-        for (var i = 0; i < branch.blocks.length; i++) {
-          final child = branch.blocks[i];
-          final childHeight = blockHeight(child);
-          _placeBlock(
-            block: child,
-            index: i,
-            list: branch.blocks,
-            x: x + ScratchMetrics.indent,
-            y: childY,
-            depth: depth + 1,
-            rows: rows,
-            frames: frames,
-            slots: slots,
-            slot: branchSlot,
-          );
-          childY += childHeight + ScratchMetrics.gap;
-        }
-        branchY += measure.height;
-      }
-      branchY += ScratchMetrics.branchGap;
-    }
   }
 }
 
@@ -725,4 +737,72 @@ class _Measure {
   const _Measure(this.width, this.height);
   final double width;
   final double height;
+}
+
+/// Находит свободную позицию `topLeft` рядом с [preferred], чтобы новый блок
+/// не накладывался на существующие корневые стеки [occupied].
+///
+/// Если [preferred] уже свободен — возвращает его без сдвига. Иначе
+/// проверяет позиции с отступом [gap] вокруг мешающих прямоугольников,
+/// предпочитая ближайшие (с лёгким приоритетом «вниз / вправо»).
+Offset findFreeScratchSpot({
+  required Offset preferred,
+  required Size size,
+  required Iterable<Rect> occupied,
+  double gap = ScratchMetrics.rootGap,
+  int maxChecks = 64,
+}) {
+  final w = math.max(1.0, size.width);
+  final h = math.max(1.0, size.height);
+  final obstacles = occupied.toList(growable: false);
+  if (obstacles.isEmpty) return preferred;
+
+  Rect? firstHit(Offset pos) {
+    final candidate = Rect.fromLTWH(pos.dx, pos.dy, w, h);
+    for (final rect in obstacles) {
+      if (rect.inflate(1).overlaps(candidate)) return rect;
+    }
+    return null;
+  }
+
+  if (firstHit(preferred) == null) return preferred;
+
+  double score(Offset pos) {
+    final dist = (pos - preferred).distance;
+    // Небольшой штраф за уход вверх/влево, чтобы при равном расстоянии
+    // свободные блоки появлялись ниже или правее уже стоящего стека.
+    final penalty =
+        (pos.dy < preferred.dy ? 24.0 : 0.0) +
+        (pos.dx < preferred.dx ? 24.0 : 0.0);
+    return dist + penalty;
+  }
+
+  String keyOf(Offset pos) => '${pos.dx.round()},${pos.dy.round()}';
+
+  final queue = <Offset>[preferred];
+  final seen = <String>{keyOf(preferred)};
+  var checks = 0;
+
+  while (queue.isNotEmpty && checks < maxChecks) {
+    queue.sort((a, b) => score(a).compareTo(score(b)));
+    final pos = queue.removeAt(0);
+    checks++;
+
+    final hit = firstHit(pos);
+    if (hit == null) return pos;
+
+    final next = <Offset>[
+      Offset(pos.dx, hit.bottom + gap),
+      Offset(hit.right + gap, pos.dy),
+      Offset(pos.dx, hit.top - h - gap),
+      Offset(hit.left - w - gap, pos.dy),
+    ];
+    for (final candidate in next) {
+      if (seen.add(keyOf(candidate))) {
+        queue.add(candidate);
+      }
+    }
+  }
+
+  return preferred + Offset(gap, gap);
 }

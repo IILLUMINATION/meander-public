@@ -142,15 +142,34 @@ class ScratchScriptPainter extends CustomPainter {
 
   // ── Контейнеры ───────────────────────────────────────────────────
 
+  Path _framePath(ScratchContainerFrame frame) => ScratchShape.container(
+    frame.rect,
+    frame.body,
+    bodies: frame.mouths,
+  );
+
   void _paintFrames(Canvas canvas, Rect view) {
     for (final frame in layout.frames) {
       if (!frame.rect.overlaps(view)) continue;
       if (hiddenIds.contains(frame.block.id)) continue;
       final accent = blockAccent(brightness, frame.block.category);
-      canvas.drawPath(
-        ScratchShape.container(frame.rect, frame.body),
-        Paint()..color = accent,
-      );
+      canvas.drawPath(_framePath(frame), Paint()..color = accent);
+      for (final arm in frame.arms) {
+        final label = arm.label;
+        if (label == null || label.isEmpty) continue;
+        final painter = cache.painter(
+          label,
+          ScratchMetrics.branchLabelStyle.copyWith(color: blockFg),
+          styleKey: 3,
+        );
+        painter.paint(
+          canvas,
+          Offset(
+            arm.rect.left + ScratchMetrics.padH,
+            arm.rect.center.dy - painter.height / 2,
+          ),
+        );
+      }
     }
   }
 
@@ -162,7 +181,7 @@ class ScratchScriptPainter extends CustomPainter {
     for (final frame in layout.frames) {
       if (!frame.rect.overlaps(view)) continue;
       if (hiddenIds.contains(frame.block.id)) continue;
-      canvas.drawPath(ScratchShape.container(frame.rect, frame.body), paint);
+      canvas.drawPath(_framePath(frame), paint);
     }
   }
 
@@ -216,10 +235,6 @@ class ScratchScriptPainter extends CustomPainter {
       switch (row.kind) {
         case ScratchRowKind.head:
           _paintHead(canvas, row);
-        case ScratchRowKind.branchLabel:
-          _paintBranchLabel(canvas, row);
-        case ScratchRowKind.empty:
-          _paintEmptyBranch(canvas, row);
       }
     }
   }
@@ -230,6 +245,44 @@ class ScratchScriptPainter extends CustomPainter {
       block is! EventBlock &&
       scratchIsCollapsible(block) &&
       !scratchIsCollapsed(block);
+
+  void _paintHeadContent(
+    Canvas canvas, {
+    required VisualScriptBlock block,
+    required Rect head,
+    required List<Rect> chipRects,
+  }) {
+    final view = scratchViewOf(block);
+    final centerY = ScratchShape.textCenterY(head, block);
+    final x = head.left + ScratchMetrics.padH;
+
+    final title = cache.painter(
+      view.title,
+      ScratchMetrics.titleStyle.copyWith(color: blockFg),
+      styleKey: 1,
+    );
+    title.paint(canvas, Offset(x, centerY - title.height / 2));
+
+    for (var i = 0; i < view.values.length; i++) {
+      _paintChip(canvas, chipRects[i], view.values[i]);
+    }
+
+    final trailing = view.trailingTitle;
+    if (trailing != null && trailing.isNotEmpty) {
+      final trailingPainter = cache.painter(
+        trailing,
+        ScratchMetrics.titleStyle.copyWith(color: blockFg),
+        styleKey: 1,
+      );
+      final trailingX =
+          (chipRects.isEmpty ? x + title.width : chipRects.last.right) +
+          ScratchMetrics.chipGap;
+      trailingPainter.paint(
+        canvas,
+        Offset(trailingX, centerY - trailingPainter.height / 2),
+      );
+    }
+  }
 
   void _paintHead(Canvas canvas, ScratchRow row) {
     final block = row.block;
@@ -245,20 +298,12 @@ class ScratchScriptPainter extends CustomPainter {
       _paintCollapsedBadge(canvas, block, row.rect);
     }
 
-    final view = scratchViewOf(block);
-    final centerY = ScratchShape.textCenterY(row.rect, block);
-    final x = row.rect.left + ScratchMetrics.padH;
-
-    final title = cache.painter(
-      view.title,
-      ScratchMetrics.titleStyle.copyWith(color: blockFg),
-      styleKey: 1,
+    _paintHeadContent(
+      canvas,
+      block: block,
+      head: row.rect,
+      chipRects: row.chipRects,
     );
-    title.paint(canvas, Offset(x, centerY - title.height / 2));
-
-    for (var i = 0; i < view.values.length; i++) {
-      _paintChip(canvas, row.chipRects[i], view.values[i]);
-    }
   }
 
   void _paintChip(Canvas canvas, Rect rect, String value) {
@@ -361,13 +406,11 @@ class ScratchScriptPainter extends CustomPainter {
     );
     final view = scratchViewOf(block);
     final centerY = ScratchShape.textCenterY(head, block);
-    var x = head.left + ScratchMetrics.padH;
     final title = cache.painter(
       view.title,
       ScratchMetrics.titleStyle.copyWith(color: blockFg),
       styleKey: 1,
     );
-    title.paint(canvas, Offset(x, centerY - title.height / 2));
     final chips = scratchChipRects(
       head: head,
       centerY: centerY,
@@ -376,40 +419,7 @@ class ScratchScriptPainter extends CustomPainter {
       valueWidth: (value) =>
           cache.painter(value, ScratchMetrics.valueStyle, styleKey: 2).width,
     );
-    for (var i = 0; i < view.values.length; i++) {
-      _paintChip(canvas, chips[i], view.values[i]);
-    }
-  }
-
-  void _paintBranchLabel(Canvas canvas, ScratchRow row) {
-    final painter = cache.painter(
-      row.label ?? '',
-      // Подпись ветки лежит в вырезе C-формы, то есть на фоне канваса, а не
-      // на цветном корпусе: белый здесь не читается в светлой теме.
-      ScratchMetrics.branchLabelStyle.copyWith(
-        color: colorScheme.onSurfaceVariant,
-      ),
-      styleKey: 3,
-    );
-    painter.paint(
-      canvas,
-      Offset(row.rect.left, row.rect.center.dy - painter.height / 2),
-    );
-  }
-
-  void _paintEmptyBranch(Canvas canvas, ScratchRow row) {
-    final painter = cache.painter(
-      row.label ?? '',
-      ScratchMetrics.branchLabelStyle.copyWith(
-        color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-        fontWeight: FontWeight.w600,
-      ),
-      styleKey: 4,
-    );
-    painter.paint(
-      canvas,
-      Offset(row.rect.left, row.rect.center.dy - painter.height / 2),
-    );
+    _paintHeadContent(canvas, block: block, head: head, chipRects: chips);
   }
 
   // ── Выделение и drop ─────────────────────────────────────────────

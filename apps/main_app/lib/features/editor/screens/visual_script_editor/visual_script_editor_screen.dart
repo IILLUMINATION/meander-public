@@ -1180,12 +1180,17 @@ class _VisualScriptEditorScreenState
       return;
     }
     final clonedBlocks = cloneBlocks(clipboardItem.blocks);
-    // Вставляем сразу после блока, по которому открыли меню, а не в конец.
-    final pasteLoc = locateBlockInTree(block.id, _blocks);
-    if (pasteLoc != null) {
-      pasteLoc.list.insertAll(pasteLoc.index + 1, clonedBlocks);
+    if (block is EventBlock && clonedBlocks.every((b) => b is! EventBlock)) {
+      block.collapsed = false;
+      block.children.insertAll(0, clonedBlocks);
     } else {
-      _blocks.addAll(clonedBlocks);
+      // Вставляем сразу после блока, по которому открыли меню, а не в конец.
+      final pasteLoc = locateBlockInTree(block.id, _blocks);
+      if (pasteLoc != null) {
+        pasteLoc.list.insertAll(pasteLoc.index + 1, clonedBlocks);
+      } else {
+        _blocks.addAll(clonedBlocks);
+      }
     }
     setState(() {});
     if (clipboardItem.operation == 'cut') {
