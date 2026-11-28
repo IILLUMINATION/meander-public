@@ -1127,7 +1127,8 @@ List<InlineSpan> _inline(
     } else if (match == image) {
       spans.add(
         WidgetSpan(
-          alignment: PlaceholderAlignment.bottom,
+          alignment: PlaceholderAlignment.middle,
+          style: style,
           child: _QuestInlineImage(
             player: player!,
             path: normalizeInlineImagePath(match.group(1))!,
