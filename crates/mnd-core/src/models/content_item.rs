@@ -428,6 +428,10 @@ pub struct ContentItem {
     pub cross_axis_alignment: String,
     pub row_text_alignment: String,
     pub is_hidden: bool,
+    /// Ориентация, для которой сверстан корневой блок: `any`, `portrait`,
+    /// `landscape`. Плеер фильтрует по ней корневые элементы и закреплённые
+    /// стеки. Ядро поле не исполняет, но обязано сохранить при round-trip.
+    pub layout_scope: String,
     /// Слой заблокирован в редакторе канваса; для плеера не значит ничего.
     pub locked: bool,
     /// Показывать ли обратный отсчёт в модалке с автозакрытием. Раньше этот
@@ -709,6 +713,7 @@ impl ContentItem {
                 .unwrap_or("center")
                 .to_string(),
             is_hidden: parse_bool(obj.get("isHidden"), false),
+            layout_scope: parse_layout_scope(obj.get("layoutScope")),
             locked: parse_bool(obj.get("locked"), false),
             show_timer: parse_bool(obj.get("showTimer"), false),
             text_fit: obj
@@ -924,6 +929,9 @@ impl ContentItem {
         );
         map.insert("rowTextAlignment".into(), json!(self.row_text_alignment));
         map.insert("isHidden".into(), json!(self.is_hidden));
+        if self.layout_scope != LAYOUT_SCOPE_ANY {
+            map.insert("layoutScope".into(), json!(self.layout_scope));
+        }
         map.insert("locked".into(), json!(self.locked));
         // Пишем только включённый флаг: false — это отсутствие ключа,
         // чтобы round-trip не плодил поле в каждом айтеме.
@@ -1156,6 +1164,26 @@ fn parse_stack_pin(value: Option<&Value>) -> Option<String> {
         .copied()
         .find(|v| *v == raw)
         .map(str::to_string)
+}
+
+/// Ориентация блока контента: `any` — везде, `portrait`/`landscape` — только
+/// в соответствующей ориентации. Список общий с Dart-зеркалом
+/// (`kLayoutScopeValues`), чтобы редактор и плеер понимали одно и то же.
+pub const LAYOUT_SCOPE_ANY: &str = "any";
+pub const LAYOUT_SCOPE_VALUES: [&str; 3] = ["any", "portrait", "landscape"];
+
+fn parse_layout_scope(value: Option<&Value>) -> String {
+    let raw = value
+        .and_then(Value::as_str)
+        .unwrap_or(LAYOUT_SCOPE_ANY)
+        .trim()
+        .to_lowercase();
+    LAYOUT_SCOPE_VALUES
+        .iter()
+        .copied()
+        .find(|v| *v == raw)
+        .unwrap_or(LAYOUT_SCOPE_ANY)
+        .to_string()
 }
 
 /// Режимы появления текста в плеере. Движок их не исполняет — он обязан
@@ -1980,5 +2008,32 @@ mod content_trigger_tests {
         }));
         let again = ContentItem::from_json(&stack.to_json());
         assert_eq!(again.guides_x.as_deref(), Some([120.5, 480.0].as_slice()));
+    }
+
+    #[test]
+    fn layout_scope_roundtrip_and_default() {
+        let scoped = ContentItem::from_json(&serde_json::json!({
+            "id": "c1",
+            "type": "text",
+            "text": "portrait",
+            "layoutScope": "portrait",
+        }));
+        assert_eq!(scoped.layout_scope, "portrait");
+        assert_eq!(scoped.to_json()["layoutScope"], json!("portrait"));
+
+        let plain = ContentItem::from_json(&serde_json::json!({
+            "id": "c2",
+            "type": "text",
+            "text": "everywhere",
+        }));
+        assert_eq!(plain.layout_scope, LAYOUT_SCOPE_ANY);
+        assert!(plain.to_json().get("layoutScope").is_none());
+
+        let invalid = ContentItem::from_json(&serde_json::json!({
+            "id": "c3",
+            "type": "text",
+            "layoutScope": "sideways",
+        }));
+        assert_eq!(invalid.layout_scope, LAYOUT_SCOPE_ANY);
     }
 }

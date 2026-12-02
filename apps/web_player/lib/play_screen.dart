@@ -30,7 +30,8 @@ class PlayScreen extends StatefulWidget {
 class _PlayScreenState extends State<PlayScreen> {
   /// Та же шапка колонки, что у нативного плеера: на широком окне игра
   /// центрируется, а не растягивается во весь браузер.
-  static const double _columnCap = kContentColumnMaxWidth;
+  static const double _columnCapPortrait = kContentColumnMaxWidth;
+  static const double _columnCapLandscape = 1080.0;
   static const Color _fallbackBackground = Color(0xFF0B0D10);
 
   String? _questFont;
@@ -125,14 +126,28 @@ class _PlayScreenState extends State<PlayScreen> {
     return ListenableBuilder(
       listenable: player,
       builder: (context, _) {
+        final actualOrientation = _actualOrientation(context);
+        final questOrientation = _questOrientation;
+        final contentCap = _contentCap(questOrientation, actualOrientation);
         return Scaffold(
           backgroundColor: player.backgroundColor ?? _fallbackBackground,
           body: Stack(
             fit: StackFit.expand,
             children: [
               _background(player.bundle, player),
-              SafeArea(child: _body(player)),
-              ..._pinnedLayers(player),
+              SafeArea(
+                child: _body(
+                  player,
+                  questOrientation: questOrientation,
+                  actualOrientation: actualOrientation,
+                  contentCap: contentCap,
+                ),
+              ),
+              ..._pinnedLayers(
+                player,
+                actualOrientation: actualOrientation,
+                contentCap: contentCap,
+              ),
               // Мёртвое нажатие без этой плашки неотличимо от «кнопка не
               // кликабельна»: ошибка движка есть, а игроку ничего не видно.
               if (player.phase == PlayPhase.playing &&
@@ -211,7 +226,37 @@ class _PlayScreenState extends State<PlayScreen> {
     );
   }
 
-  Widget _body(QuestPlayer player) {
+  String get _questOrientation {
+    final raw = player.bundle.config['screenOrientation']
+        ?.toString()
+        .trim()
+        .toLowerCase();
+    return raw == 'portrait' || raw == 'landscape' ? raw! : 'both';
+  }
+
+  String _actualOrientation(BuildContext context) {
+    return MediaQuery.orientationOf(context) == Orientation.portrait
+        ? 'portrait'
+        : 'landscape';
+  }
+
+  double _contentCap(String questOrientation, String actualOrientation) {
+    if (questOrientation == 'portrait') return 520;
+    if (questOrientation == 'landscape') return _columnCapLandscape;
+    return actualOrientation == 'landscape'
+        ? _columnCapLandscape
+        : _columnCapPortrait;
+  }
+
+  bool _isCompact(BuildContext context) =>
+      MediaQuery.sizeOf(context).shortestSide < 600;
+
+  Widget _body(
+    QuestPlayer player, {
+    required String questOrientation,
+    required String actualOrientation,
+    required double contentCap,
+  }) {
     if (player.phase == PlayPhase.loading) {
       return const Center(
         child: Column(
@@ -253,8 +298,21 @@ class _PlayScreenState extends State<PlayScreen> {
       );
     }
 
+    final wrongOrientation =
+        questOrientation != 'both' && questOrientation != actualOrientation;
+    if (wrongOrientation && _isCompact(context)) {
+      return _OrientationGate(requiredOrientation: questOrientation);
+    }
+
     final node = player.node;
-    final items = player.revealed;
+    final items = player.revealed
+        .where(
+          (item) => layoutScopeVisibleIn(item.layoutScope, actualOrientation),
+        )
+        .toList();
+    if (items.isEmpty) {
+      return _OrientationEmptyState(actualOrientation: actualOrientation);
+    }
     // Внутренний отступ между корневыми элементами ноды: null → 24 px,
     // 0 → стык без зазоров (как в нативном плеере).
     final double? nodeSpacing = node?.itemSpacing;
@@ -272,7 +330,7 @@ class _PlayScreenState extends State<PlayScreen> {
           child: Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: _columnCap),
+              constraints: BoxConstraints(maxWidth: contentCap),
               child: ListView.builder(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
                 itemCount: items.length,
@@ -355,12 +413,17 @@ class _PlayScreenState extends State<PlayScreen> {
 
   /// Стеки с `stackPin` поверх прокрутки: не уезжают при скролле, модалка
   /// дополнительно затемняет ноду и не пропускает к ней тапы.
-  List<Widget> _pinnedLayers(QuestPlayer player) {
+  List<Widget> _pinnedLayers(
+    QuestPlayer player, {
+    required String actualOrientation,
+    required double contentCap,
+  }) {
     if (player.pinned.isEmpty) return const [];
     final visible = <ContentItem>[
       for (final item in player.pinned)
-        if (!player.dismissedStacks.contains(item.id) ||
-            player.visibilityOf(item) == EngineVisibility.visible)
+        if (layoutScopeVisibleIn(item.layoutScope, actualOrientation) &&
+            (!player.dismissedStacks.contains(item.id) ||
+                player.visibilityOf(item) == EngineVisibility.visible))
           item,
     ];
     if (visible.isEmpty) return const [];
@@ -371,7 +434,7 @@ class _PlayScreenState extends State<PlayScreen> {
             builder: (context, constraints) {
               final vw = constraints.maxWidth;
               final vh = constraints.maxHeight;
-              final columnWidth = vw < _columnCap ? vw : _columnCap;
+              final columnWidth = vw < contentCap ? vw : contentCap;
               return Stack(
                 clipBehavior: Clip.none,
                 children: [
@@ -395,5 +458,93 @@ class _PlayScreenState extends State<PlayScreen> {
         ),
       ),
     ];
+  }
+}
+
+/// Просьба повернуть устройство, если автор включил только одну ориентацию.
+class _OrientationGate extends StatelessWidget {
+  final String requiredOrientation;
+
+  const _OrientationGate({required this.requiredOrientation});
+
+  @override
+  Widget build(BuildContext context) {
+    final landscape = requiredOrientation == 'landscape';
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              landscape
+                  ? Icons.screen_rotation_alt_rounded
+                  : Icons.stay_current_portrait_rounded,
+              size: 44,
+              color: Colors.white70,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              landscape ? 'Поверните устройство' : 'Поверните телефон',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              landscape
+                  ? 'Квест свёрстан для горизонтального экрана'
+                  : 'Квест свёрстан для вертикального экрана',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// В этой ориентации автор не добавил блоков.
+class _OrientationEmptyState extends StatelessWidget {
+  final String actualOrientation;
+
+  const _OrientationEmptyState({required this.actualOrientation});
+
+  @override
+  Widget build(BuildContext context) {
+    final landscape = actualOrientation == 'landscape';
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              landscape
+                  ? Icons.stay_current_landscape_rounded
+                  : Icons.stay_current_portrait_rounded,
+              size: 36,
+              color: Colors.white54,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Для этой ориентации контент не добавлен',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white70, fontSize: 14),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Автор может сверстать отдельные блоки для портрета и альбома',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white38, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
