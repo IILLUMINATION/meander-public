@@ -14,6 +14,7 @@ class QuestInlineImage extends StatefulWidget {
   final String path;
   final TextStyle style;
   final bool outlineOnly;
+  final double scale;
 
   const QuestInlineImage({
     super.key,
@@ -21,6 +22,7 @@ class QuestInlineImage extends StatefulWidget {
     required this.path,
     this.style = const TextStyle(),
     this.outlineOnly = false,
+    this.scale = 1.0,
   });
 
   @override
@@ -50,7 +52,7 @@ class _QuestInlineImageState extends State<QuestInlineImage> {
         .dependOnInheritedWidgetOfExactType<DefaultTextStyle>()
         ?.style;
     final style = (inherited ?? const TextStyle()).merge(widget.style);
-    final side = QuestInlineImage.sideForStyle(style);
+    final side = QuestInlineImage.sideForStyle(style) * widget.scale;
 
     Widget child;
     if (widget.outlineOnly) {

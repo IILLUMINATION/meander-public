@@ -213,6 +213,29 @@ class _ButtonStyleEditorScreenState extends State<ButtonStyleEditorScreen> {
                                 _update(_current.copyWith(letterSpacing: v)),
                           ),
                           const SizedBox(height: 4),
+                          _SliderRow(
+                            label: tr('Размер смайлов-картинок'),
+                            value: _current.effectiveInlineImageScale,
+                            min: 0.5,
+                            max: 2.0,
+                            divisions: 30,
+                            display:
+                                '${_current.effectiveInlineImageScale.toStringAsFixed(2)}×',
+                            onChanged: (v) =>
+                                _update(_current.copyWith(inlineImageScale: v)),
+                          ),
+                          SwitchListTile(
+                            value: _current.lockLineHeight,
+                            onChanged: (v) =>
+                                _update(_current.copyWith(lockLineHeight: v)),
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(tr('Фиксировать высоту строки')),
+                            subtitle: Text(
+                              tr(
+                                'Unicode-смайлы и иконки не увеличивают высоту кнопки.',
+                              ),
+                            ),
+                          ),
                           // Шрифт — пикер из ресурсов квеста (res/fonts), а не
                           // ручной ввод: выбор сразу грузит шрифт для превью.
                           InkWell(
@@ -772,7 +795,7 @@ class _ButtonStyleEditorScreenState extends State<ButtonStyleEditorScreen> {
         color: scheme.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(16),
       ),
-      child: child,
+      child: Material(type: MaterialType.transparency, child: child),
     );
   }
 }

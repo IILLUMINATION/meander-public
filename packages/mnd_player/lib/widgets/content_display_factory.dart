@@ -1717,7 +1717,8 @@ void _setInlineImagePlaceholderDimensions(
     if (node is WidgetSpan) {
       final child = node.child;
       final side = child is QuestInlineImage
-          ? QuestInlineImage.sideForStyle(inheritedStyle.merge(child.style))
+          ? QuestInlineImage.sideForStyle(inheritedStyle.merge(child.style)) *
+                child.scale
           : 0.0;
       dimensions.add(
         PlaceholderDimensions(
@@ -1777,6 +1778,13 @@ class GlassButton extends StatelessWidget {
               ? null
               : FontWeight.values[((textWeight ~/ 100) - 1).clamp(0, 8)]),
     );
+  }
+
+  /// Фиксирует высоту строки, чтобы Unicode-эмодзи и иконки с высокими
+  /// метриками не растягивали кнопку.
+  StrutStyle? _buttonStrutStyle(ButtonStyleConfig config, double textSize) {
+    if (!config.lockLineHeight) return null;
+    return StrutStyle(fontSize: textSize, height: 1.2, forceStrutHeight: true);
   }
 
   /// Шрифт кнопки: если в стиле задан путь ресурса (например,
@@ -1969,6 +1977,7 @@ class GlassButton extends StatelessWidget {
               questId: questId!,
               path: normalizeInlineImagePath(match.group(1))!,
               style: imageStyle,
+              scale: styleConfig?.effectiveInlineImageScale ?? 1.0,
             ),
           ),
         );
@@ -2162,6 +2171,7 @@ class GlassButton extends StatelessWidget {
               textAlign: TextAlign.center,
               textDirection: TextDirection.ltr,
               maxLines: wrapText ? null : 1,
+              strutStyle: _buttonStrutStyle(config, textSize),
             );
             _setInlineImagePlaceholderDimensions(
               painter,
@@ -2284,6 +2294,7 @@ class GlassButton extends StatelessWidget {
                   textAlign: TextAlign.center,
                   softWrap: true,
                   maxLines: null,
+                  strutStyle: _buttonStrutStyle(config, textSize),
                 )
               : FittedBox(
                   fit: BoxFit.scaleDown,
@@ -2302,6 +2313,7 @@ class GlassButton extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     softWrap: false,
+                    strutStyle: _buttonStrutStyle(config, textSize),
                   ),
                 );
 
@@ -2342,6 +2354,7 @@ class GlassButton extends StatelessWidget {
                     textAlign: TextAlign.center,
                     textDirection: TextDirection.ltr,
                     maxLines: wrapText ? null : 1,
+                    strutStyle: _buttonStrutStyle(config, textSize),
                   );
                   _setInlineImagePlaceholderDimensions(
                     painter,
