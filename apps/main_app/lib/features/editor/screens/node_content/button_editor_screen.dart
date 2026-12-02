@@ -25,7 +25,7 @@ import 'package:canvas_app/shared/widgets/adaptive_ui.dart';
 import 'package:canvas_app/core/l10n/l10n.dart';
 import 'package:canvas_app/features/editor/workspace/editor_document_launcher.dart';
 
-enum _ButtonActionType { goToNode, runScript }
+enum _ButtonActionType { none, goToNode, runScript }
 
 class _SavedButtonPreset {
   final String name;
@@ -66,7 +66,7 @@ class ButtonEditorScreen extends StatefulWidget {
 class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
   String? _lastAutosave;
   final _textController = TextEditingController();
-  _ButtonActionType _actionType = _ButtonActionType.goToNode;
+  _ButtonActionType _actionType = _ButtonActionType.none;
   String? _targetNodeId;
   String? _targetNodeTitle;
   String? _scriptPath;
@@ -111,6 +111,8 @@ class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
     }
     if (_scriptPath != null && _scriptPath!.isNotEmpty) {
       _actionType = _ButtonActionType.runScript;
+    } else if ((_targetNodeId ?? '').trim().isNotEmpty) {
+      _actionType = _ButtonActionType.goToNode;
     }
     _lastAutosave = _snapshot(_buildItem(validate: false));
     _textController.addListener(_scheduleAutosave);
@@ -567,13 +569,13 @@ class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
 
     if (validate &&
         _actionType == _ButtonActionType.goToNode &&
-        _targetNodeId == null) {
+        (_targetNodeId ?? '').trim().isEmpty) {
       _showSnack(tr('Выберите ноду для перехода'));
       return null;
     }
     if (validate &&
         _actionType == _ButtonActionType.runScript &&
-        _scriptPath == null) {
+        (_scriptPath ?? '').trim().isEmpty) {
       _showSnack(tr('Выберите или создайте скрипт'));
       return null;
     }
@@ -759,6 +761,11 @@ class _ButtonEditorScreenState extends State<ButtonEditorScreen> {
                       children: [
                         SegmentedButton<_ButtonActionType>(
                           segments: [
+                            ButtonSegment(
+                              value: _ButtonActionType.none,
+                              label: Text(tr('Нет')),
+                              icon: Icon(Icons.block_rounded),
+                            ),
                             ButtonSegment(
                               value: _ButtonActionType.goToNode,
                               label: Text(tr('К ноде')),

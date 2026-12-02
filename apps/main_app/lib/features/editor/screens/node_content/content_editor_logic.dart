@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:canvas_app/features/editor/providers/node_provider.dart';
 import 'package:canvas_app/features/editor/services/trigger_service.dart';
+import 'package:mnd_player/utils/quest_nodes_store.dart';
 import 'package:canvas_app/features/resources/services/resource_service.dart';
 import 'package:canvas_app/models/content_item_model.dart';
 import 'package:canvas_app/features/resources/screens/markdown_editor_screen.dart';
@@ -57,8 +58,9 @@ class ContentEditorLogic {
       case 'video':
         return addVideo(onDraft: onDraft);
       case 'button':
-      case 'button_jump':
         return addButton(onDraft: onDraft);
+      case 'button_jump':
+        return addJumpButton();
       case 'input':
         return addInput();
       case 'delay':
@@ -164,6 +166,56 @@ class ContentEditorLogic {
       ),
     );
     return result;
+  }
+
+  /// «Кнопка-переход» — упрощённый сценарий: сразу выбираем ноду и создаём
+  /// готовую кнопку с переходом, без полного редактора настроек. Текст берём
+  /// из названия выбранной ноды, чтобы кнопка сразу читалась; позже её можно
+  /// открыть обычным редактором и донастроить.
+  Future<ContentItem?> addJumpButton() async {
+    final targetId = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => NodeSelectionScreen(
+          questId: questId,
+          currentNodeId: currentNodeId,
+        ),
+      ),
+    );
+    if (targetId == null || !context.mounted) return null;
+    await saveConnection(questId, currentNodeId, targetId);
+    final title = await _nodeTitle(targetId);
+    if (!context.mounted) return null;
+    return createJumpButtonItem(targetId: targetId, title: title);
+  }
+
+  /// Готовая кнопка перехода: тот же тип `button`, что и у обычной кнопки,
+  /// поэтому плеер рисует её без отдельной ветки. Пустой текст названия —
+  /// безопасный дефолт, чтобы кнопку можно было сразу увидеть.
+  static ContentItem createJumpButtonItem({
+    required String targetId,
+    String? title,
+  }) {
+    return ContentItem(
+      id: const Uuid().v4(),
+      type: 'button',
+      text: (title ?? '').trim().isEmpty ? tr('Далее') : title!.trim(),
+      targetNodeId: targetId,
+      flex: 1,
+    );
+  }
+
+  Future<String?> _nodeTitle(String nodeId) async {
+    try {
+      final data = await QuestNodesStore.read(questId);
+      final nodes = data['nodes'] as List<dynamic>? ?? const [];
+      for (final node in nodes) {
+        if (node is! Map || node['id']?.toString() != nodeId) continue;
+        final title = node['title']?.toString().trim();
+        if (title != null && title.isNotEmpty) return title;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<ContentItem?> addInput({ContentItem? existing}) async {
