@@ -143,6 +143,10 @@ class ButtonStyleConfig {
   final double? letterSpacing;
   final String? fontFamily; // переопределение шрифта кнопки
 
+  // ── Смайлы-картинки и высота строки (null/false = прежнее поведение) ──────
+  final double? inlineImageScale; // 1.0 = как раньше
+  final bool lockLineHeight; // эмодзи/иконки не увеличивают высоту строки
+
   // ── Форма плоской кнопки (null = авто из moduleSize, как раньше) ───────────
   final double? borderRadius;
   final double? borderWidth;
@@ -182,6 +186,8 @@ class ButtonStyleConfig {
     this.textWeight,
     this.letterSpacing,
     this.fontFamily,
+    this.inlineImageScale,
+    this.lockLineHeight = false,
     this.borderRadius,
     this.borderWidth,
     this.fillOpacity,
@@ -211,6 +217,7 @@ class ButtonStyleConfig {
   double get effectiveShadowOffsetX => shadowOffsetX ?? 0.0;
   double get effectiveShadowOffsetY => shadowOffsetY ?? 0.0;
   double get effectiveTextSize => textSize ?? 16.0;
+  double get effectiveInlineImageScale => inlineImageScale ?? 1.0;
   bool get gradientIsHorizontal => gradientDirection == 'leftRight';
   bool get hasModuleAssets =>
       (cornerAsset?.trim().isNotEmpty ?? false) &&
@@ -238,6 +245,8 @@ class ButtonStyleConfig {
     int? textWeight,
     double? letterSpacing,
     String? fontFamily,
+    double? inlineImageScale,
+    bool? lockLineHeight,
     double? borderRadius,
     double? borderWidth,
     double? fillOpacity,
@@ -278,6 +287,12 @@ class ButtonStyleConfig {
           ? null
           : (letterSpacing ?? this.letterSpacing),
       fontFamily: clearTextOverrides ? null : (fontFamily ?? this.fontFamily),
+      inlineImageScale: clearTextOverrides
+          ? null
+          : (inlineImageScale ?? this.inlineImageScale),
+      lockLineHeight: clearTextOverrides
+          ? false
+          : (lockLineHeight ?? this.lockLineHeight),
       borderRadius: clearShapeOverrides
           ? null
           : (borderRadius ?? this.borderRadius),
@@ -334,6 +349,8 @@ class ButtonStyleConfig {
     if (textWeight != null) 'textWeight': textWeight,
     if (letterSpacing != null) 'letterSpacing': letterSpacing,
     if (fontFamily != null) 'fontFamily': fontFamily,
+    if (inlineImageScale != null) 'inlineImageScale': inlineImageScale,
+    if (lockLineHeight) 'lockLineHeight': true,
     if (borderRadius != null) 'borderRadius': borderRadius,
     if (borderWidth != null) 'borderWidth': borderWidth,
     if (fillOpacity != null) 'fillOpacity': fillOpacity,
@@ -372,6 +389,8 @@ class ButtonStyleConfig {
       textWeight: (json['textWeight'] as num?)?.toInt(),
       letterSpacing: (json['letterSpacing'] as num?)?.toDouble(),
       fontFamily: json['fontFamily'] as String?,
+      inlineImageScale: (json['inlineImageScale'] as num?)?.toDouble(),
+      lockLineHeight: json['lockLineHeight'] as bool? ?? false,
       borderRadius: (json['borderRadius'] as num?)?.toDouble(),
       borderWidth: (json['borderWidth'] as num?)?.toDouble(),
       fillOpacity: (json['fillOpacity'] as num?)?.toDouble(),

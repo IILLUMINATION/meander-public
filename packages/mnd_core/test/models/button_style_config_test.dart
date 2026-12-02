@@ -11,6 +11,8 @@ void main() {
         textWeight: 700,
         letterSpacing: 0.5,
         fontFamily: 'serif',
+        inlineImageScale: 1.35,
+        lockLineHeight: true,
         borderRadius: 6,
         borderWidth: 3.5,
         fillOpacity: 0.6,
@@ -35,6 +37,8 @@ void main() {
       expect(restored.textWeight, 700);
       expect(restored.letterSpacing, 0.5);
       expect(restored.fontFamily, 'serif');
+      expect(restored.inlineImageScale, 1.35);
+      expect(restored.lockLineHeight, isTrue);
       expect(restored.borderRadius, 6);
       expect(restored.borderWidth, 3.5);
       expect(restored.fillOpacity, 0.6);
@@ -72,6 +76,9 @@ void main() {
         expect(restored.textWeight, isNull);
         expect(restored.letterSpacing, isNull);
         expect(restored.fontFamily, isNull);
+        expect(restored.inlineImageScale, isNull);
+        expect(restored.lockLineHeight, isFalse);
+        expect(restored.effectiveInlineImageScale, 1.0);
         expect(restored.borderRadius, isNull);
         expect(restored.borderWidth, isNull);
         expect(restored.fillOpacity, isNull);
@@ -91,6 +98,8 @@ void main() {
       const config = ButtonStyleConfig();
       final json = config.toJson();
       expect(json.containsKey('textSize'), isFalse);
+      expect(json.containsKey('inlineImageScale'), isFalse);
+      expect(json.containsKey('lockLineHeight'), isFalse);
       expect(json.containsKey('useGradient'), isFalse);
       expect(json.containsKey('shadowColor'), isFalse);
       expect(json.containsKey('paddingH'), isFalse);
@@ -99,6 +108,8 @@ void main() {
     test('эффективные значения по умолчанию', () {
       const config = ButtonStyleConfig();
       expect(config.effectiveTextSize, 16);
+      expect(config.effectiveInlineImageScale, 1.0);
+      expect(config.lockLineHeight, isFalse);
       expect(config.effectiveFillOpacity, 0.92);
       expect(config.effectiveShadowOpacity, 0.2);
       expect(config.effectiveShadowBlur, 16);
