@@ -101,6 +101,7 @@ class _EditQuestScreenState extends ConsumerState<EditQuestScreen>
   bool _musicInBackground = false;
   String _defaultTextFit = 'scale';
   String _nodeTransitionMode = 'none';
+  String _screenOrientation = kQuestOrientationBoth;
   String _scriptEngineMode = kScriptEngineModeNew;
 
   List<String> _localScreenshots = [];
@@ -174,6 +175,7 @@ class _EditQuestScreenState extends ConsumerState<EditQuestScreen>
         _musicInBackground = quest.musicInBackground;
         _defaultTextFit = quest.defaultTextFit;
         _nodeTransitionMode = quest.nodeTransitionMode;
+        _screenOrientation = quest.screenOrientation;
         _scriptEngineMode = kScriptEngineModeNew;
 
         if (quest.backgroundAssetId != null) {
@@ -267,6 +269,7 @@ class _EditQuestScreenState extends ConsumerState<EditQuestScreen>
       config['musicInBackground'] = _musicInBackground;
       config['defaultTextFit'] = _defaultTextFit;
       config['nodeTransitionMode'] = _nodeTransitionMode;
+      config['screenOrientation'] = _screenOrientation;
       config['scriptEngineMode'] = kScriptEngineModeNew;
       config['allowOpenContent'] = _allowOpenContent;
       config['languages'] = _questLanguages;
@@ -1063,6 +1066,45 @@ class _EditQuestScreenState extends ConsumerState<EditQuestScreen>
             _allowOpenContent = v;
             _isDirty = true;
           }),
+        ),
+
+        const SizedBox(height: 24),
+        _SectionTitle(
+          title: tr('Экран квеста'),
+          subtitle: tr('Под какую ориентацию свёрстан интерфейс'),
+        ),
+        const SizedBox(height: 8),
+        _RadioCard(
+          value: kQuestOrientationBoth,
+          groupValue: _screenOrientation,
+          onChanged: (v) => setState(() {
+            _screenOrientation = v!;
+            _isDirty = true;
+          }),
+          title: tr('Любая ориентация'),
+          subtitle: tr(
+            'Можно сверстать отдельные блоки для портрета и альбома: у блока есть настройка «Отображение»',
+          ),
+        ),
+        _RadioCard(
+          value: kQuestOrientationPortrait,
+          groupValue: _screenOrientation,
+          onChanged: (v) => setState(() {
+            _screenOrientation = v!;
+            _isDirty = true;
+          }),
+          title: tr('Только вертикально'),
+          subtitle: tr('Телефон держат в портретной ориентации'),
+        ),
+        _RadioCard(
+          value: kQuestOrientationLandscape,
+          groupValue: _screenOrientation,
+          onChanged: (v) => setState(() {
+            _screenOrientation = v!;
+            _isDirty = true;
+          }),
+          title: tr('Только горизонтально'),
+          subtitle: tr('Широкий экран: планшет, ноутбук или телефон боком'),
         ),
 
         const SizedBox(height: 24),

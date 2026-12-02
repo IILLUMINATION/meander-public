@@ -35,6 +35,7 @@ class GameScreen extends ConsumerStatefulWidget {
   final bool isOnboarding;
   final SaveSlot? saveSlot;
   final bool isTesting;
+  final bool showPreviewControls;
 
   const GameScreen({
     super.key,
@@ -43,6 +44,7 @@ class GameScreen extends ConsumerStatefulWidget {
     this.isOnboarding = false,
     this.saveSlot,
     this.isTesting = false,
+    this.showPreviewControls = false,
   });
 
   @override
@@ -369,6 +371,7 @@ class _GameScreenState extends ConsumerState<GameScreen> {
       saveSlot: widget.saveSlot,
       isTesting: widget.isTesting,
       isActive: isActive,
+      showPreviewControls: widget.showPreviewControls,
       preflight: _preflight,
       onEditNode: widget.isTesting ? _editCurrentNode : null,
       onExit: () async {

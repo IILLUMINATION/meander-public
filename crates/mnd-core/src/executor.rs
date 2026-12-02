@@ -2112,8 +2112,7 @@ pub fn parse_path(path: &str) -> Vec<Value> {
 /// строки от переменной.
 fn parse_path_resolved(path: &str, game_state: &mut dyn ScriptRuntime) -> Vec<Value> {
     parse_path_with(path, |content| {
-        let resolved =
-            evaluate_expression(Some(Value::String(content.to_string())), game_state);
+        let resolved = evaluate_expression(Some(Value::String(content.to_string())), game_state);
         match resolved {
             // Неизвестное имя — это по-прежнему литерал: старые пути вида
             // `[меч]` работали и должны работать дальше.

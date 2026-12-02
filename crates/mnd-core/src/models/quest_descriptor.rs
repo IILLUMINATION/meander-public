@@ -146,6 +146,9 @@ pub struct Quest {
     pub load_error: Option<String>,
     pub plugin_dependencies: Vec<String>,
     pub allow_open_content: bool,
+    /// Ориентация квеста: `portrait` | `landscape` | `both`.
+    /// Паритет: `screenOrientation` в `quest_descriptor.dart`.
+    pub screen_orientation: String,
     /// Язык, на котором написан квест (`config.language`). `None` — автор не
     /// указал. Паритет: `language` в `quest_descriptor.dart`.
     pub language: Option<String>,
@@ -320,6 +323,13 @@ impl Quest {
             load_error: string_or_null(obj.get("loadError")),
             plugin_dependencies: plugin_deps,
             allow_open_content,
+            screen_orientation: obj
+                .get("screenOrientation")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(str::to_lowercase)
+                .filter(|v| matches!(v.as_str(), "portrait" | "landscape" | "both"))
+                .unwrap_or_else(|| "both".to_string()),
             language: string_or_null(obj.get("language")),
             tags,
             variables,
@@ -344,10 +354,7 @@ impl Quest {
         map.insert("hideTopPanel".into(), json!(self.hide_top_panel));
         map.insert("allowStepBack".into(), json!(self.allow_step_back));
         map.insert("allowTextCopy".into(), json!(self.allow_text_copy));
-        map.insert(
-            "allowImagePreview".into(),
-            json!(self.allow_image_preview),
-        );
+        map.insert("allowImagePreview".into(), json!(self.allow_image_preview));
         map.insert("genres".into(), json!(self.genres));
         map.insert("defaultTextFit".into(), json!(self.default_text_fit));
         map.insert("isReadOnly".into(), json!(self.is_read_only));
@@ -356,6 +363,7 @@ impl Quest {
             json!(self.is_market_downloaded),
         );
         map.insert("allowOpenContent".into(), json!(self.allow_open_content));
+        map.insert("screenOrientation".into(), json!(self.screen_orientation));
         if self.market_quest_id.is_some() {
             map.insert("marketQuestId".into(), json!(self.market_quest_id));
         }

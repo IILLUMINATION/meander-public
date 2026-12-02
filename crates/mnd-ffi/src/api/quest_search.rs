@@ -5,7 +5,7 @@
 //! разбирает моделью `QuestSearchReport`. Как и валидатор, всегда отдаёт
 //! валидный JSON: пустой отчёт лучше исключения в UI.
 
-use mnd_core::quest_search::{DEFAULT_LIMIT_PER_KIND, search_quest_with_limit};
+use mnd_core::quest_search::{search_quest_with_limit, DEFAULT_LIMIT_PER_KIND};
 
 /// Поиск `query` по нодам, скриптам, таблицам, переменным и ресурсам квеста.
 ///

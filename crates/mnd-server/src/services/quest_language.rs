@@ -117,7 +117,11 @@ mod tests {
     #[test]
     fn empty_and_broken_values_give_an_empty_list() {
         for raw in [None, Some(""), Some("   "), Some("[]"), Some(r#"["ru","#)] {
-            assert_eq!(normalize_quest_languages(raw), Vec::<String>::new(), "{raw:?}");
+            assert_eq!(
+                normalize_quest_languages(raw),
+                Vec::<String>::new(),
+                "{raw:?}"
+            );
         }
     }
 

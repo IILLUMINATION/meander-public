@@ -1017,9 +1017,18 @@ async fn delete_quest(
     // Артефакты потоковой раздачи: манифест, boot-бандл и распакованные
     // по требованию записи — иначе остаются сиротами после удаления.
     let quests_dir = state.cfg.public_dir.join("quests_files");
-    let _ = std::fs::remove_file(crate::services::quest_stream::manifest_path(&quests_dir, quest_id));
-    let _ = std::fs::remove_file(crate::services::quest_stream::boot_path(&quests_dir, quest_id));
-    let _ = std::fs::remove_dir_all(crate::services::quest_stream::extracted_dir(&quests_dir, quest_id));
+    let _ = std::fs::remove_file(crate::services::quest_stream::manifest_path(
+        &quests_dir,
+        quest_id,
+    ));
+    let _ = std::fs::remove_file(crate::services::quest_stream::boot_path(
+        &quests_dir,
+        quest_id,
+    ));
+    let _ = std::fs::remove_dir_all(crate::services::quest_stream::extracted_dir(
+        &quests_dir,
+        quest_id,
+    ));
 
     match sqlx::query("DELETE FROM quests WHERE id = $1")
         .bind(quest_id)
