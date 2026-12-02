@@ -199,9 +199,9 @@ pub fn manifest_has_entry(manifest: &Value, entry_path: &str) -> bool {
         .get("entries")
         .and_then(Value::as_array)
         .map(|entries| {
-            entries.iter().any(|entry| {
-                entry.get("path").and_then(Value::as_str) == Some(entry_path)
-            })
+            entries
+                .iter()
+                .any(|entry| entry.get("path").and_then(Value::as_str) == Some(entry_path))
         })
         .unwrap_or(false)
 }
@@ -293,15 +293,12 @@ fn per_node_document(archive: &mut zip::ZipArchive<BufReader<File>>) -> Option<V
 
     let mut nodes = Vec::with_capacity(summaries.len());
     for summary in summaries {
-        let body = summary
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| {
-                let mut entry = archive.by_name(&format!("nodes/{id}.json")).ok()?;
-                let mut text = String::new();
-                entry.read_to_string(&mut text).ok()?;
-                serde_json::from_str::<Value>(&text).ok()
-            });
+        let body = summary.get("id").and_then(Value::as_str).and_then(|id| {
+            let mut entry = archive.by_name(&format!("nodes/{id}.json")).ok()?;
+            let mut text = String::new();
+            entry.read_to_string(&mut text).ok()?;
+            serde_json::from_str::<Value>(&text).ok()
+        });
         nodes.push(body.unwrap_or_else(|| summary.clone()));
     }
 
@@ -329,7 +326,9 @@ pub fn build_artifacts(quests_dir: &Path, quest_id: Uuid) -> Result<Value, Strin
     }
 
     let entries = collect_entries(&mnd)?;
-    let per_node = entries.iter().any(|(path, _, _)| path == "nodes/index.json")
+    let per_node = entries
+        .iter()
+        .any(|(path, _, _)| path == "nodes/index.json")
         && !entries.iter().any(|(path, _, _)| path == "nodes.json");
 
     let manifest = json!({
@@ -407,9 +406,9 @@ fn write_boot_bundle(
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         let monolith: Vec<u8> = if per_node {
-            let doc = per_node_doc.as_ref().ok_or_else(|| {
-                "per-node квест: nodes/index.json не читается".to_string()
-            })?;
+            let doc = per_node_doc
+                .as_ref()
+                .ok_or_else(|| "per-node квест: nodes/index.json не читается".to_string())?;
             serde_json::to_vec(doc).map_err(|e| format!("nodes.json в boot: {e}"))?
         } else if let Some(name) = nodes_source {
             let mut entry = archive
@@ -459,9 +458,9 @@ fn write_boot_bundle(
     let boot_tmp = temp_sibling(dest);
     {
         let mut src = BufReader::new(File::open(&tmp_zip).map_err(|e| format!("boot zip: {e}"))?);
-        let mut dst =
-            BufWriter::new(File::create(&boot_tmp).map_err(|e| format!("boot: {e}"))?);
-        dst.write_all(HEADER_ZIP).map_err(|e| format!("boot: {e}"))?;
+        let mut dst = BufWriter::new(File::create(&boot_tmp).map_err(|e| format!("boot: {e}"))?);
+        dst.write_all(HEADER_ZIP)
+            .map_err(|e| format!("boot: {e}"))?;
         std::io::copy(&mut src, &mut dst).map_err(|e| format!("boot: {e}"))?;
         dst.flush().map_err(|e| format!("boot: {e}"))?;
     }
@@ -503,7 +502,11 @@ fn is_fresh(artifact: &Path, source: &Path) -> bool {
 }
 
 /// Материализует одну запись архива в `<id>.d/<path>` (при первом запросе).
-pub fn ensure_entry(quests_dir: &Path, quest_id: Uuid, entry_path: &str) -> Result<PathBuf, String> {
+pub fn ensure_entry(
+    quests_dir: &Path,
+    quest_id: Uuid,
+    entry_path: &str,
+) -> Result<PathBuf, String> {
     let Some(rel) = sanitize_rel(entry_path) else {
         return Err("недопустимый путь записи".into());
     };
@@ -601,8 +604,7 @@ mod tests {
     fn read_boot(boot: &Path) -> Vec<(String, Vec<u8>)> {
         let raw = fs::read(boot).unwrap();
         assert_eq!(&raw[..8], HEADER_ZIP);
-        let mut archive =
-            zip::ZipArchive::new(std::io::Cursor::new(raw[8..].to_vec())).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(raw[8..].to_vec())).unwrap();
         (0..archive.len())
             .map(|i| {
                 let mut entry = archive.by_index(i).unwrap();
@@ -616,7 +618,10 @@ mod tests {
 
     #[test]
     fn sanitize_rejects_traversal() {
-        assert_eq!(sanitize_rel("res/images/a.png").as_deref(), Some("res/images/a.png"));
+        assert_eq!(
+            sanitize_rel("res/images/a.png").as_deref(),
+            Some("res/images/a.png")
+        );
         assert_eq!(sanitize_rel("/res/a.png").as_deref(), Some("res/a.png"));
         assert!(sanitize_rel("../secrets").is_none());
         assert!(sanitize_rel("res/../../x").is_none());
@@ -743,10 +748,7 @@ mod tests {
         let mnd = mnd_path(&dir, id);
         write_mnd(
             &mnd,
-            &[
-                ("config.json", b"{}"),
-                ("res/images/bg.png", b"PNGDATA"),
-            ],
+            &[("config.json", b"{}"), ("res/images/bg.png", b"PNGDATA")],
         );
         build_artifacts(&dir, id).unwrap();
 
@@ -794,10 +796,7 @@ mod tests {
         let mnd = mnd_path(&dir, id);
         write_mnd(
             &mnd,
-            &[
-                ("config.json", b"{}"),
-                (r"res\images\bg.png", b"PNGDATA"),
-            ],
+            &[("config.json", b"{}"), (r"res\images\bg.png", b"PNGDATA")],
         );
 
         let manifest = build_artifacts(&dir, id).unwrap();

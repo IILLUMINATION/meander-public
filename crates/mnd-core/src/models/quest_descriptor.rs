@@ -354,10 +354,7 @@ impl Quest {
         map.insert("hideTopPanel".into(), json!(self.hide_top_panel));
         map.insert("allowStepBack".into(), json!(self.allow_step_back));
         map.insert("allowTextCopy".into(), json!(self.allow_text_copy));
-        map.insert(
-            "allowImagePreview".into(),
-            json!(self.allow_image_preview),
-        );
+        map.insert("allowImagePreview".into(), json!(self.allow_image_preview));
         map.insert("genres".into(), json!(self.genres));
         map.insert("defaultTextFit".into(), json!(self.default_text_fit));
         map.insert("isReadOnly".into(), json!(self.is_read_only));
@@ -366,10 +363,7 @@ impl Quest {
             json!(self.is_market_downloaded),
         );
         map.insert("allowOpenContent".into(), json!(self.allow_open_content));
-        map.insert(
-            "screenOrientation".into(),
-            json!(self.screen_orientation),
-        );
+        map.insert("screenOrientation".into(), json!(self.screen_orientation));
         if self.market_quest_id.is_some() {
             map.insert("marketQuestId".into(), json!(self.market_quest_id));
         }

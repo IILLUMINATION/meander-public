@@ -606,7 +606,8 @@ mod tests {
     fn repeated_character_is_not_spam() {
         // «Разделители» и цензура — обычная вёрстка квеста, а не спам:
         // правило «один символ повторяется много раз» снимало честные работы.
-        for text in ["███████", "───────", "!!!!!!!!!!!", "аааааааа"] {
+        for text in ["███████", "───────", "!!!!!!!!!!!", "аааааааа"]
+        {
             for scope in [Scope::Title, Scope::Description, Scope::Body] {
                 let hits = scan_text(text, scope, ScanOptions::default());
                 assert!(
