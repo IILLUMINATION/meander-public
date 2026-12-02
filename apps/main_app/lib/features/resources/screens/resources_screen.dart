@@ -59,6 +59,11 @@ class _ResourcesScreenState extends ConsumerState<ResourcesScreen> {
   bool _isSelectionMode = false;
   final Set<String> _selectedItems = {};
 
+  /// Версия превью по id ресурса. После замены файла путь тот же, поэтому
+  /// `Image` не перезапрашивает картинку; новый ключ карточки пересоздаёт
+  /// превью и заставляет прочитать файл заново.
+  final Map<String, int> _previewRevisions = {};
+
   ResourceService get _svc => ref.read(resourceServiceProvider(widget.questId));
 
   String _normalizeFolderPath(String path) =>
@@ -904,6 +909,11 @@ class _ResourcesScreenState extends ConsumerState<ResourcesScreen> {
 
       imageCache.clear();
       imageCache.clearLiveImages();
+      if (!mounted) return;
+      setState(() {
+        _previewRevisions[resource.id] =
+            (_previewRevisions[resource.id] ?? 0) + 1;
+      });
 
       await _loadResources(refreshOnly: true);
 
@@ -1654,8 +1664,10 @@ class _ResourcesScreenState extends ConsumerState<ResourcesScreen> {
       }
     }
 
+    final previewRevision = _previewRevisions[res.id] ?? 0;
     if (_isGridView) {
       return ResourceGridCard(
+        key: ValueKey('resource-${res.id}-$previewRevision'),
         resource: res,
         questId: widget.questId,
         isSelected: selected,
@@ -1669,6 +1681,7 @@ class _ResourcesScreenState extends ConsumerState<ResourcesScreen> {
     }
 
     return ResourceListTile(
+      key: ValueKey('resource-${res.id}-$previewRevision'),
       resource: res,
       questId: widget.questId,
       isSelected: selected,
