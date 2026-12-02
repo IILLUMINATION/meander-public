@@ -30,6 +30,8 @@ final Map<String, String> enB5Editor2 = {
   'Истина (bool)': 'Truth (bool)',
   'Ключ хранилища скриптов': 'Script storage key',
   'Кнопка-переход': 'Jump button',
+  'Полный редактор: текст, стиль и действие': 'Full editor: text, style, and action',
+  'Выбрать ноду — кнопка создастся сразу': 'Pick a node — the button is created immediately',
   'Колонки (table_columns)': 'Columns (table_columns)',
   'Контейнер': 'Container',
   'Копировать {scope}': 'Copy {scope}',

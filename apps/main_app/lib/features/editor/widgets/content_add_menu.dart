@@ -194,6 +194,9 @@ class ContentAddMenuSheet extends ConsumerWidget {
                     'button',
                     Icons.smart_button,
                     scheme.tertiary,
+                    subtitle: tr(
+                      'Полный редактор: текст, стиль и действие',
+                    ),
                   ),
                 if (!excludeTypes.contains('button_jump'))
                   _buildAddOption(
@@ -202,6 +205,9 @@ class ContentAddMenuSheet extends ConsumerWidget {
                     'button_jump',
                     Icons.forward_rounded,
                     Colors.tealAccent,
+                    subtitle: tr(
+                      'Выбрать ноду — кнопка создастся сразу',
+                    ),
                   ),
                 if (!excludeTypes.contains('input'))
                   _buildAddOption(
